@@ -41,6 +41,7 @@ BIStranslate translates chat messages in real-time using an AI LLM (OpenAI-compa
 
 1. Copy `BIStranslate.dll` to your WoW root directory (alongside `WoW.exe`)
 2. Add `BIStranslate.dll` to your `dlls.txt` (managed by [Vanilla-Fixes](https://github.com/hannesmann/vanillafixes))
+3. Ensure [UnicodeFont](https://github.com/Daribon/UnicodeFont) is installed — required for most users to support Cyrillic and other non-Latin characters in chat
 
 ### Lua Addon
 
