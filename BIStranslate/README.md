@@ -1,6 +1,8 @@
 # BIStranslate
 
-A World of Warcraft 1.12 (Vanilla/Turtle Moon) real-time chat translation addon.
+A World of Warcraft 1.12 (Vanilla) real-time chat translation addon.
+
+![BIStranslate Logo](BIStranslate/bis-original.png)
 
 ![WoW 1.12](https://img.shields.io/badge/WoW-1.12-orange)
 ![Lua](https://img.shields.io/badge/Lua-5.0-blue)
@@ -14,7 +16,7 @@ BIStranslate translates chat messages in real-time using an AI LLM (OpenAI-compa
 
 | Layer | Description |
 |-------|-------------|
-| **C++ DLL** (`dll/`) | Injected into WoW, hooks the Lua VM to intercept chat and provide a translation API bridge. Not included in this repo — build from source. |
+| **C++ DLL** (`BIStranslate/`) | Injected into WoW, hooks the Lua VM to intercept chat and provide a translation API bridge. Pre-built binary included in the addon folder. |
 | **Lua Addon** (`BIStranslate/`) | The WoW addon files loaded by `BIStranslate.toc`. Handles chat frame hooking, UI config, caching, localization, minimap button, and item data. |
 
 ## Features
@@ -37,15 +39,8 @@ BIStranslate translates chat messages in real-time using an AI LLM (OpenAI-compa
 
 ### DLL (Required for injection)
 
-1. Build from source (`dll/` directory, not in this repo):
-   ```bash
-   cd dll
-   mkdir build && cd build
-   cmake -G "Visual Studio 17 2022" -A Win32 ..
-   cmake --build . --config Release
-   ```
-2. Copy `BIStranslate.dll` to your WoW root directory (alongside `WoW.exe`)
-3. Add `BIStranslate.dll` to your `dlls.txt` (managed by Vanilla-Fixes)
+1. Copy `BIStranslate.dll` to your WoW root directory (alongside `WoW.exe`)
+2. Add `BIStranslate.dll` to your `dlls.txt` (managed by Vanilla-Fixes)
 
 ### Lua Addon
 
