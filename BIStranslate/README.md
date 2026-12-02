@@ -40,7 +40,7 @@ BIStranslate translates chat messages in real-time using an AI LLM (OpenAI-compa
 ### DLL (Required for injection)
 
 1. Copy `BIStranslate.dll` to your WoW root directory (alongside `WoW.exe`)
-2. Add `BIStranslate.dll` to your `dlls.txt` (managed by Vanilla-Fixes)
+2. Add `BIStranslate.dll` to your `dlls.txt` (managed by [Vanilla-Fixes](https://github.com/hannesmann/vanillafixes))
 
 ### Lua Addon
 
