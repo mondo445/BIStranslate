@@ -1,0 +1,45 @@
+# CodeGraph index (auto-generated)
+.codegraph/
+
+# Build artifacts
+dll/build/
+dll/*.obj
+dll/*.lib
+dll/*.exe
+
+# Lua interpreter binaries (standalone tool, not source)
+lua5/bin2c50.exe
+lua5/lua50.dll
+lua5/lua50.exe
+lua5/luac50.exe
+lua5/msvcr80.dll
+
+# Build output DLL copy in addon folder (track source .toc/.lua, not the binary)
+BIStranslate/BIStranslate.dll
+dll/BIStranslate.dll
+dll/BIStranslate_d.dll
+
+# MinHook zip (source is already in minhook/)
+dll/MinHook.zip
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local config / keys
+*.env
+*.local
+
+# Windows temp files
+Thumbs.db
+desktop.ini
+
+# Build artifacts from development
+*.log
+
+# NUL file (Windows artifact)
+nul

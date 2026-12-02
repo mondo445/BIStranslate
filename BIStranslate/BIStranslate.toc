@@ -1,0 +1,21 @@
+## Interface: 11200
+## Title: BIStranslate
+## Notes: Real-time translation for WoW 1.12 using local provider API keys
+## Version: 1.12.1-Build1
+## Author: Bash, Indua, and Sylvanasth
+##
+## Original addon developed by the WoWTranslate Team — thank you to all the
+## WoWTranslate contributors for building the foundation this fork builds on.
+##
+## SavedVariables: BISDB BISCACHE BISDebugLog BIS_CPBPosition
+
+BIS_Localization.lua
+BIS_LocExtension.lua
+BIS_Cache.lua
+BIS_API.lua
+BIS_Config.lua
+BIS_Minimap.xml
+BIS_AddonDetect.lua
+BIS_Glossary_ZH_EN.lua
+BIS_Glossary_EN_ZH.lua
+BIS.lua
