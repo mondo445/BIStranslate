@@ -14,8 +14,7 @@ lua5/lua50.exe
 lua5/luac50.exe
 lua5/msvcr80.dll
 
-# Build output DLL copy in addon folder (track source .toc/.lua, not the binary)
-BIStranslate/BIStranslate.dll
+# Build output DLL copies (dll folder)
 dll/BIStranslate.dll
 dll/BIStranslate_d.dll
 
@@ -43,3 +42,6 @@ desktop.ini
 
 # NUL file (Windows artifact)
 nul
+
+# Project documentation (already tracked in repo, ignore local copy)
+CLAUDE.md
