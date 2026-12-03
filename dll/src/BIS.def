@@ -1,0 +1,2 @@
+EXPORTS
+; No exports needed for BIS_DLL hook-based implementation

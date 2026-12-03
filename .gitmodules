@@ -1,0 +1,3 @@
+[submodule "dll/third_party/minhook"]
+	path = dll/third_party/minhook
+	url = https://github.com/TsudaKageyu/minhook.git
