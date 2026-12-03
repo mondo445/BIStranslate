@@ -47,7 +47,7 @@ BIStranslate translates chat messages in real-time using an AI LLM (OpenAI-compa
 
 1. Download this repo
 2. Extract the `BIStranslate/` folder into your WoW `Interface/Addons/` directory
-3. Ensure `BIStranslate.toc` is present
+3. Ensure BIStranslate add-on is enabled at the character selection menu
 
 ## Configuration
 
