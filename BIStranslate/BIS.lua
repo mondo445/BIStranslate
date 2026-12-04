@@ -910,33 +910,21 @@ local function BuildTranslatableText(segments, replacedText)
     for _, seg in ipairs(segments) do
         if seg.type == "text" then
             if string.find(seg.content, "%S") then
-                -- Skip segments bounded by < and > — these are intentional translation bypasses
-                local skipAngleBracket = false
-                if string.find(seg.content, "<", 1, true) and string.find(seg.content, ">", 1, true) then
-                    local openPos = string.find(seg.content, "<", 1, true)
-                    local closePos = string.find(seg.content, ">", openPos, true)
-                    if openPos and closePos and openPos < closePos then
-                        skipAngleBracket = true
-                        DebugLog("Skipping angle-bracket segment:", seg.content)
-                    end
-                end
-                if not skipAngleBracket then
-                    local stripped = string.gsub(seg.content, "%s", "")
-                    if not string.find(stripped, "^%d+$") then
-                        -- Outgoing glossary: skip segments that are pure glossary replacements
-                        local skip = false
-                        if replacedText then
-                            for term, replacement in pairs(replacedText) do
-                                if seg.content == replacement then
-                                    skip = true
-                                    DebugLog("Skipping glossary-replacement segment:", seg.content)
-                                    break
-                                end
+                local stripped = string.gsub(seg.content, "%s", "")
+                if not string.find(stripped, "^%d+$") then
+                    -- Outgoing glossary: skip segments that are pure glossary replacements
+                    local skip = false
+                    if replacedText then
+                        for term, replacement in pairs(replacedText) do
+                            if seg.content == replacement then
+                                skip = true
+                                DebugLog("Skipping glossary-replacement segment:", seg.content)
+                                break
                             end
                         end
-                        if not skip then
-                            table.insert(texts, seg.content)
-                        end
+                    end
+                    if not skip then
+                        table.insert(texts, seg.content)
                     end
                 end
             else
@@ -1276,23 +1264,7 @@ local function IsInHyperlink(text, pos)
     return false
 end
 
--- Check if position pos falls within <...> bounds in the given text.
--- Returns true if there is a '<' before pos and a '>' after pos.
-local function IsInAngleBrackets(text, pos)
-    local lastBefore = nil
-    for i = pos - 1, 1, -1 do
-        if string.sub(text, i, i) == "<" then
-            lastBefore = i
-        end
-    end
-    if not lastBefore then return false end
-    local firstAfter = string.find(text, ">", lastBefore, true)
-    if not firstAfter or firstAfter <= pos then return false end
-    return true
-end
-
--- Match and replace a single glossary term in result text, skipping color code,
--- hyperlink, and angle-bracket regions.
+-- Match and replace a single glossary term in result text, skipping color code and hyperlink regions.
 -- For Latin terms: resultLower is the lowercased version of result.
 -- Returns updated result, resultLower, next search position, and whether a match was made.
 local function MatchAndReplaceTerm(result, resultLower, term, termLower, replacement, pos, isLatin)
@@ -1301,8 +1273,8 @@ local function MatchAndReplaceTerm(result, resultLower, term, termLower, replace
         local matchPos = string.find(resultLower, termLower, pos, true)
         if not matchPos then break end
 
-        -- Skip if match falls inside a color code, hyperlink, or angle-bracket region
-        if IsInColorCode(result, matchPos) or IsInHyperlink(result, matchPos) or IsInAngleBrackets(result, matchPos) then
+        -- Skip if match falls inside a color code or hyperlink region
+        if IsInColorCode(result, matchPos) or IsInHyperlink(result, matchPos) then
             pos = matchPos + 1
             resultLower = string.lower(result)
             -- Loop naturally continues to next iteration
