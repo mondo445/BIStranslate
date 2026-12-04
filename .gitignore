@@ -45,3 +45,10 @@ nul
 
 # Project documentation (already tracked in repo, ignore local copy)
 CLAUDE.md
+
+# Feature diff and installation docs (local notes, not source)
+FEATURE_DIFF.md
+Installation Instructions.txt
+
+# Reference files (local copies of WoW source, not project code)
+references/
