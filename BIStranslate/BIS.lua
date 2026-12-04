@@ -2503,7 +2503,7 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
                         BIS_DLL("BIS", "log", "[BIS] Debug mode enabled")
                     end)
                     if ok then
-                        DEFAULT_CHAT_FRAME:AddMessage("[BIS] Log: BIStranslate_debug.log" .. GetBitTag())
+                        DEFAULT_CHAT_FRAME:AddMessage("[BIS] Log: BIStranslate_lua_debug.log" .. GetBitTag())
                     else
                         DEFAULT_CHAT_FRAME:AddMessage("[BIS] Log call failed: " .. tostring(err))
                     end
