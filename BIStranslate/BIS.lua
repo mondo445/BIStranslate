@@ -1314,6 +1314,14 @@ end
 
 local function ApplyGlossary(text, glossary)
     if not text or not glossary then return text end
+
+    -- Skip glossary matching if text contains angle-bracket bounded segments
+    -- This allows players to bypass translation by wrapping text in <...>
+    -- and skips tags like <AFK>, <DND> from translating.
+    if string.find(text, "<[^>]+>") then
+        return text
+    end
+
     local result = text
     for term, replacement in pairs(glossary) do
         if string.len(term) > 1 then
