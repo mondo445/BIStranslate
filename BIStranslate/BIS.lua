@@ -1166,6 +1166,89 @@ end
 -- Uses word-boundary-aware matching: terms are only replaced when they appear
 -- as standalone words (bounded by whitespace, punctuation, or string start/end),
 -- not as substrings of other words. Case-insensitive for English terms.
+-- Check if position pos falls inside a WoW color code region (|c + 8 hex chars).
+-- Color codes use format |cFFRRGGBB (alpha + RGB, 8 hex digits).
+-- Returns true if pos is within a valid color code region, false otherwise.
+local function IsInColorCode(text, pos)
+    local scan = 1
+    while scan <= #text do
+        local cStart = string.find(text, "|c", scan)
+        if not cStart then break end
+        local hexPart = string.sub(text, cStart + 2, cStart + 9)
+        if #hexPart == 8 then
+            local valid = true
+            for i = 1, 8 do
+                local ch = string.sub(hexPart, i, i)
+                if not string.find(ch, "[0-9a-fA-F]") then
+                    valid = false
+                    break
+                end
+            end
+            if valid then
+                local hexEnd = cStart + 9
+                if pos >= cStart and pos <= hexEnd then
+                    return true
+                end
+                scan = hexEnd + 1
+            else
+                scan = cStart + 1
+            end
+        else
+            scan = cStart + 1
+        end
+    end
+    return false
+end
+
+-- Match and replace a single glossary term in result text, skipping color code regions.
+-- For Latin terms: resultLower is the lowercased version of result.
+-- Returns updated result, resultLower, next search position, and whether a match was made.
+local function MatchAndReplaceTerm(result, resultLower, term, termLower, replacement, pos, isLatin)
+    ::match_and_replace::
+    while pos <= string.len(resultLower) do
+        local matchPos = string.find(resultLower, termLower, pos, true)
+        if not matchPos then break end
+
+        -- Skip if match falls inside a color code region
+        if IsInColorCode(result, matchPos) then
+            pos = matchPos + 1
+            resultLower = string.lower(result)
+            -- Restart search from updated position
+            goto match_and_replace
+        end
+
+        if isLatin then
+            -- Check word boundaries in the lowercased version
+            local beforeOk = (matchPos == 1) or not string.find(string.sub(resultLower, matchPos - 1, matchPos - 1), "[%a]")
+            local afterEnd = matchPos + string.len(termLower) - 1
+            local afterOk = (afterEnd == string.len(resultLower)) or not string.find(string.sub(resultLower, afterEnd + 1, afterEnd + 1), "[%a]")
+
+            if beforeOk and afterOk then
+                DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
+                result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
+                resultLower = string.sub(resultLower, 1, matchPos - 1) .. replacement .. string.sub(resultLower, afterEnd + 1)
+                pos = matchPos + string.len(replacement)
+            else
+                pos = matchPos + 1
+            end
+        else
+            -- Pure CJK terms: word boundary via non-CJK characters
+            local beforeOk = (matchPos == 1) or string.find(string.sub(result, matchPos - 1, matchPos - 1), "[^%u4E00-%u9FFF%s%p]")
+            local afterEnd = matchPos + string.len(term) - 1
+            local afterOk = (afterEnd == string.len(result)) or string.find(string.sub(result, afterEnd + 1, afterEnd + 1), "[^%u4E00-%u9FFF%s%p]")
+
+            if beforeOk and afterOk then
+                DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
+                result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
+                pos = matchPos + string.len(replacement)
+            else
+                pos = matchPos + 1
+            end
+        end
+    end
+    return result, resultLower, pos
+end
+
 local function ApplyGlossary(text, glossary)
     if not text or not glossary then return text end
     local result = text
@@ -1176,43 +1259,11 @@ local function ApplyGlossary(text, glossary)
                 local termLower = string.lower(term)
                 local resultLower = string.lower(result)
                 local pos = 1
-                while pos <= string.len(resultLower) do
-                    local matchPos = string.find(resultLower, termLower, pos, true)
-                    if not matchPos then break end
-
-                    -- Check word boundaries in the lowercased version
-                    local beforeOk = (matchPos == 1) or not string.find(string.sub(resultLower, matchPos - 1, matchPos - 1), "[%a]")
-                    local afterEnd = matchPos + string.len(termLower) - 1
-                    local afterOk = (afterEnd == string.len(resultLower)) or not string.find(string.sub(resultLower, afterEnd + 1, afterEnd + 1), "[%a]")
-
-                    if beforeOk and afterOk then
-                        DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
-                        result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
-                        resultLower = string.sub(resultLower, 1, matchPos - 1) .. replacement .. string.sub(resultLower, afterEnd + 1)
-                        pos = matchPos + string.len(replacement)
-                    else
-                        pos = matchPos + 1
-                    end
-                end
+                result, resultLower, pos = MatchAndReplaceTerm(result, resultLower, term, termLower, replacement, pos, true)
             else
                 -- Pure CJK terms: word boundary via non-CJK characters
                 local pos = 1
-                while pos <= string.len(result) do
-                    local matchPos = string.find(result, term, pos, true)
-                    if not matchPos then break end
-
-                    local beforeOk = (matchPos == 1) or string.find(string.sub(result, matchPos - 1, matchPos - 1), "[^%u4E00-%u9FFF%s%p]")
-                    local afterEnd = matchPos + string.len(term) - 1
-                    local afterOk = (afterEnd == string.len(result)) or string.find(string.sub(result, afterEnd + 1, afterEnd + 1), "[^%u4E00-%u9FFF%s%p]")
-
-                    if beforeOk and afterOk then
-                        DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
-                        result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
-                        pos = matchPos + string.len(replacement)
-                    else
-                        pos = matchPos + 1
-                    end
-                end
+                result, _, pos = MatchAndReplaceTerm(result, nil, term, term, replacement, pos, false)
             end
         end
     end
