@@ -1200,6 +1200,24 @@ local function IsInColorCode(text, pos)
     return false
 end
 
+-- Check if position pos falls inside an XML-style angle-bracket tag (<tag ...> or </tag>).
+-- WoW uses these for formatting: <font color="...">, <shadow>, etc.
+-- Returns true if pos is within any angle-bracket tag region, false otherwise.
+local function IsInAngleBracket(text, pos)
+    local scan = 1
+    while scan <= string.len(text) do
+        local tagStart = string.find(text, "<", scan)
+        if not tagStart then break end
+        local tagEnd = string.find(text, ">", tagStart + 1)
+        if not tagEnd then break end
+        if pos >= tagStart and pos <= tagEnd then
+            return true
+        end
+        scan = tagEnd + 1
+    end
+    return false
+end
+
 -- Check if position pos falls inside a WoW hyperlink region (|H...|h).
 -- Hyperlinks may optionally start with a color code |cRRGGBB before |H.
 -- Returns true if pos is within any hyperlink bracket region.
@@ -1274,7 +1292,7 @@ local function MatchAndReplaceTerm(result, resultLower, term, termLower, replace
         if not matchPos then break end
 
         -- Skip if match falls inside a color code or hyperlink region
-        if IsInColorCode(result, matchPos) or IsInHyperlink(result, matchPos) then
+        if IsInColorCode(result, matchPos) or IsInHyperlink(result, matchPos) or IsInAngleBracket(result, matchPos) then
             pos = matchPos + 1
             resultLower = string.lower(result)
             -- Loop naturally continues to next iteration
