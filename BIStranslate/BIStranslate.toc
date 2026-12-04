@@ -1,7 +1,7 @@
 ## Interface: 11200
 ## Title: BIStranslate
 ## Notes: Real-time translation for WoW 1.12 using local provider API keys
-## Version: 1.12.1-Build1
+## Version: 1.12.1-Build1a
 ## Author: Bash, Indua, and Sylvanasth
 ##
 ## Original addon developed by the WoWTranslate Team — thank you to all the
