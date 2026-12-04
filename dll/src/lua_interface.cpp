@@ -1,6 +1,5 @@
-// lua_interface.cpp - Lua interface for BIStranslator
-// Handles DLL communication and async translation via BIS_DLL hook.
-// OpenAI-compatible provider only; source language auto-detected by LLM.
+// lua_interface.cpp - Lua interface for BIStranslate
+// Handles DLL communication and async translation via UnitXP hook.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -29,7 +28,7 @@
 using namespace std;
 using json = nlohmann::json;
 
-// Lua function pointer types (WoW 1.12 Lua API pointers)
+// Lua function pointer types (following UnitXP_SP3 exactly)
 typedef void* (__fastcall* GETCONTEXT)(void);
 typedef void (__fastcall* LUA_PUSHSTRING)(void* L, const char* s);
 typedef void (__fastcall* LUA_PUSHBOOLEAN)(void* L, int boolean_value);
@@ -42,7 +41,7 @@ typedef int (__fastcall* LUA_GETTOP)(void* L);
 typedef int (__fastcall* LUA_ISNUMBER)(void* L, int index);
 typedef int (__fastcall* LUA_ISSTRING)(void* L, int index);
 
-// Memory addresses for WoW 1.12 Lua functions
+// Memory addresses for WoW 1.12 Lua functions (from working UnitXP_SP3)
 static auto p_GetContext = reinterpret_cast<GETCONTEXT>(0x7040D0);
 static auto p_lua_pushstring = reinterpret_cast<LUA_PUSHSTRING>(0x006F3890);
 static auto p_lua_pushboolean = reinterpret_cast<LUA_PUSHBOOLEAN>(0x006F39F0);
@@ -55,9 +54,9 @@ static auto p_lua_gettop = reinterpret_cast<LUA_GETTOP>(0x006F3070);
 static auto p_lua_isnumber = reinterpret_cast<LUA_ISNUMBER>(0x006F34D0);
 static auto p_lua_isstring = reinterpret_cast<LUA_ISSTRING>(0x6F3510);
 
-// Hook target - we hook BIS_DLL (WoW's native UnitXP) for IPC
-static auto p_BIS_DLL = reinterpret_cast<LUA_CFUNCTION>(0x517350);
-static LUA_CFUNCTION p_original_BIS_DLL = nullptr;
+// Hook target - we hook the UnitXP function
+static auto p_UnitXP = reinterpret_cast<LUA_CFUNCTION>(0x517350);
+static LUA_CFUNCTION p_original_UnitXP = nullptr;
 
 // State tracking
 static bool g_initialized = false;
@@ -145,28 +144,24 @@ static void PushConfigureResult(void* L, bool ok, const string& fallbackError) {
     lua_pushstring(L, "error|" + error);
 }
 
-// Main BIS command handler
+// Main BIStranslate command handler
 // Commands:
-//   BIS_DLL("BIS", "ping") -> "pong"
-//   BIS_DLL("BIS", "version") -> version string
-//   BIS_DLL("BIS", "configure_openai", endpoint, apiKey, model, temperature) -> "ok" or error
-//   BIS_DLL("BIS", "provider_status") -> JSON status string
-//   BIS_DLL("BIS", "last_error") -> last provider error
-//   BIS_DLL("BIS", "translate_async", requestId, text, targetLang) -> "ok" or error
-//   BIS_DLL("BIS", "poll") -> JSON result string or ""
-//   BIS_DLL("BIS", "translate", text, targetLang) -> translation or "error|message"
-//   BIS_DLL("BIS", "status") -> diagnostic status string
-int __fastcall detoured_BIS_DLL(void* L) {
+//   UnitXP("BIS", "ping") -> "pong"
+//   UnitXP("BIS", "version") -> version string
+//   UnitXP("BIS", "configure_google", apiKey) -> "ok" or "error|message"
+//   UnitXP("BIS", "configure_openai", endpoint, apiKey, model, temperature) -> "ok" or error
+//   UnitXP("BIS", "configure_custom", endpoint, apiKey, authHeader, authScheme, template, path) -> "ok" or error
+//   UnitXP("BIS", "configure_volc", ak, sk, region, codepage) -> "ok" or error
+//   UnitXP("BIS", "provider_status") -> JSON status string
+//   UnitXP("BIS", "last_error") -> last provider error
+//   UnitXP("BIS", "translate_async", requestId, text, sourceLang, targetLang) -> "ok" or error
+//   UnitXP("BIS", "poll") -> JSON result string or ""
+//   UnitXP("BIS", "translate", text, sourceLang, targetLang) -> translation or "error|message"
+//   UnitXP("BIS", "status") -> diagnostic status string
+int __fastcall detoured_UnitXP(void* L) {
     try {
-        LogToFile(LogLevel::Debug, "detoured_BIS_DLL called");
-
         if (lua_gettop(L) >= 1) {
             string cmd{ lua_tostring(L, 1) };
-            LogToFile(LogLevel::Debug, "BIS_DLL cmd=" + cmd + " args=" + to_string(lua_gettop(L)));
-            for (int i = 1; i <= lua_gettop(L); i++) {
-                string arg{ lua_tostring(L, i) };
-                LogToFile(LogLevel::Debug, "  arg[" + to_string(i) + "]='" + arg + "'");
-            }
 
             if (cmd == "BIS") {
                 if (lua_gettop(L) < 2) {
@@ -175,7 +170,6 @@ int __fastcall detoured_BIS_DLL(void* L) {
                 }
 
                 string subcmd{ lua_tostring(L, 2) };
-                LogToFile(LogLevel::Debug, "BIS subcmd=" + subcmd);
 
                 if (subcmd == "ping") {
                     lua_pushstring(L, "pong");
@@ -183,7 +177,25 @@ int __fastcall detoured_BIS_DLL(void* L) {
                 }
 
                 if (subcmd == "version") {
-                    lua_pushstring(L, "BIStranslator v1.12.1-Build1");
+                    lua_pushstring(L, "BIStranslate v1.12.1-Build1 - OpenAI / Volcengine MT");
+                    return 1;
+                }
+
+                if (subcmd == "configure_google_free") {
+                    bool ok = EnsureTranslator()->ConfigureGoogleFree();
+                    PushConfigureResult(L, ok, "failed to configure Google Free provider");
+                    return 1;
+                }
+
+                if (subcmd == "configure_google") {
+                    if (lua_gettop(L) < 3) {
+                        lua_pushstring(L, "error|Google API key required");
+                        return 1;
+                    }
+
+                    string apiKey{ lua_tostring(L, 3) };
+                    bool ok = EnsureTranslator()->ConfigureGoogle(apiKey);
+                    PushConfigureResult(L, ok, "failed to configure Google provider");
                     return 1;
                 }
 
@@ -212,9 +224,51 @@ int __fastcall detoured_BIS_DLL(void* L) {
                     return 1;
                 }
 
+                if (subcmd == "configure_custom") {
+                    if (lua_gettop(L) < 3) {
+                        lua_pushstring(L, "error|custom endpoint required");
+                        return 1;
+                    }
+
+                    string endpoint{ lua_tostring(L, 3) };
+                    string apiKey = lua_gettop(L) >= 4 ? lua_tostring(L, 4) : "";
+                    string authHeader = lua_gettop(L) >= 5 ? lua_tostring(L, 5) : "Authorization";
+                    string authScheme = lua_gettop(L) >= 6 ? lua_tostring(L, 6) : "Bearer";
+                    string requestTemplate = lua_gettop(L) >= 7 ? lua_tostring(L, 7) : "";
+                    string responsePath = lua_gettop(L) >= 8 ? lua_tostring(L, 8) : "translation";
+
+                    bool ok = EnsureTranslator()->ConfigureCustomHttp(
+                        endpoint, apiKey, authHeader, authScheme, requestTemplate, responsePath);
+                    PushConfigureResult(L, ok, "failed to configure custom provider");
+                    return 1;
+                }
+
+                if (subcmd == "configure_volc") {
+                    if (lua_gettop(L) < 4) {
+                        lua_pushstring(L, "error|Volcengine AccessKey and SecretKey required");
+                        return 1;
+                    }
+
+                    string ak{ lua_tostring(L, 3) };
+                    string sk{ lua_tostring(L, 4) };
+                    string region = lua_gettop(L) >= 5 ? string(lua_tostring(L, 5)) : "cn-north-1";
+                    string codePage = "utf-8";
+                    if (lua_gettop(L) >= 6) {
+                        if (lua_isnumber(L, 6)) {
+                            codePage = to_string(static_cast<int>(lua_tonumber(L, 6)));
+                        } else {
+                            codePage = string(lua_tostring(L, 6));
+                        }
+                    }
+
+                    bool ok = EnsureTranslator()->ConfigureVolcMt(ak, sk, region, codePage);
+                    PushConfigureResult(L, ok, "failed to configure Volcengine MT provider");
+                    return 1;
+                }
+
                 if (subcmd == "provider_status") {
                     if (!g_translator) {
-                        lua_pushstring(L, "{\"provider\":\"openai\",\"configured\":false,\"ready\":false,\"endpoint\":\"\",\"lastHttpStatus\":0}");
+                        lua_pushstring(L, "{\"provider\":\"google\",\"configured\":false,\"ready\":false,\"endpoint\":\"\",\"lastHttpStatus\":0}");
                     } else {
                         lua_pushstring(L, g_translator->GetProviderStatusJson());
                     }
@@ -227,7 +281,7 @@ int __fastcall detoured_BIS_DLL(void* L) {
                 }
 
                 if (subcmd == "status") {
-                    string status = "BIS Status: DLL Active, Translator ";
+                    string status = "BIStranslate Status: DLL Active, Translator ";
                     status += (g_translator && g_translator->IsInitialized()) ? "Ready" : "Not Ready";
                     if (g_translator) {
                         status += ", Provider: " + g_translator->GetProviderName();
@@ -253,11 +307,15 @@ int __fastcall detoured_BIS_DLL(void* L) {
                     string requestId{ lua_tostring(L, 3) };
                     string text{ lua_tostring(L, 4) };
 
-                    // Source language is always auto-detected by the LLM.
-                    // Only targetLang is explicitly provided from Lua.
                     string sourceLang = "auto";
                     string targetLang = "en";
-                    if (lua_gettop(L) >= 5) {
+                    if (lua_gettop(L) >= 6) {
+                        // Full form: (requestId, text, sourceLang, targetLang)
+                        sourceLang = lua_tostring(L, 5);
+                        targetLang = lua_tostring(L, 6);
+                    } else if (lua_gettop(L) >= 5) {
+                        // Short form used by older callers: (requestId, text, targetLang).
+                        // Source is left to the provider's auto-detection.
                         targetLang = lua_tostring(L, 5);
                     }
 
@@ -273,10 +331,30 @@ int __fastcall detoured_BIS_DLL(void* L) {
 
                     if (g_translator->TranslateAsync(requestId, text, sourceLang, targetLang)) {
                         lua_pushstring(L, "ok");
-                        LOG_DEBUG("Async translation queued: " + requestId + " (auto -> " + targetLang + ")");
+                        LOG_DEBUG("Async translation queued: " + requestId + " (" + sourceLang + " -> " + targetLang + ")");
                     } else {
                         lua_pushstring(L, "error|failed to queue request");
                     }
+                    return 1;
+                }
+
+                if (subcmd == "log") {
+                    // Lua-side debug logging: UnitXP("BIS", "log", message)
+                    if (lua_gettop(L) < 3) {
+                        lua_pushstring(L, "error|message required");
+                        return 1;
+                    }
+
+                    const char* raw = lua_tostring(L, 3).c_str();
+                    string message = raw ? string(raw) : "";
+                    LogLuaMessage(message);
+                    lua_pushstring(L, "ok");
+                    return 1;
+                }
+
+                if (subcmd == "clear_lua_log") {
+                    ClearLuaLogFile();
+                    lua_pushstring(L, "ok");
                     return 1;
                 }
 
@@ -300,29 +378,6 @@ int __fastcall detoured_BIS_DLL(void* L) {
                     return 1;
                 }
 
-                if (subcmd == "log") {
-                    // Lua-side debug logging — accepts a message string
-                    if (lua_gettop(L) < 3) {
-                        LOG_DEBUG("Log subcommand: error - message required");
-                        lua_pushstring(L, "error|message required");
-                        return 1;
-                    }
-
-                    string message{ lua_tostring(L, 3) };
-                    LOG_DEBUG("Log subcommand received: '" + message + "'");
-                    LogLuaMessage(message);
-                    LOG_DEBUG("Log subcommand: wrote to file");
-                    lua_pushstring(L, "ok");
-                    return 1;
-                }
-
-                if (subcmd == "clear_lua_log") {
-                    ClearLuaLogFile();
-                    LOG_DEBUG("ClearLuaLog subcommand received");
-                    lua_pushstring(L, "ok");
-                    return 1;
-                }
-
                 if (subcmd == "translate") {
                     if (lua_gettop(L) < 3) {
                         lua_pushstring(L, "error|text required");
@@ -330,12 +385,11 @@ int __fastcall detoured_BIS_DLL(void* L) {
                     }
 
                     string text{ lua_tostring(L, 3) };
-
-                    // Source language is always auto-detected by the LLM.
-                    string sourceLang = "auto";
+                    string sourceLang = "zh";
                     string targetLang = "en";
-                    if (lua_gettop(L) >= 4) {
-                        targetLang = lua_tostring(L, 4);
+                    if (lua_gettop(L) >= 5) {
+                        sourceLang = lua_tostring(L, 4);
+                        targetLang = lua_tostring(L, 5);
                     }
 
                     if (!g_translator || !g_translator->IsInitialized()) {
@@ -358,19 +412,19 @@ int __fastcall detoured_BIS_DLL(void* L) {
             }
         }
 
-        if (p_original_BIS_DLL) {
-            return p_original_BIS_DLL(L);
+        if (p_original_UnitXP) {
+            return p_original_UnitXP(L);
         }
 
         return 0;
 
     } catch (const exception& e) {
-        string error = "BIS Exception: " + string(e.what());
+        string error = "BIStranslate Exception: " + string(e.what());
         LOG_ERROR(error);
         lua_pushstring(L, "error|" + string(e.what()));
         return 1;
     } catch (...) {
-        LOG_ERROR("BIS Unknown Exception");
+        LOG_ERROR("BIStranslate Unknown Exception");
         lua_pushstring(L, "error|unknown exception");
         return 1;
     }
@@ -382,7 +436,7 @@ bool InitializeLuaInterface() {
         return true;
     }
 
-    LOG_INFO("Initializing BIS Lua interface...");
+    LOG_INFO("Initializing BIStranslate Lua interface...");
 
 #ifdef MINHOOK_AVAILABLE
     if (MH_Initialize() != MH_OK) {
@@ -390,26 +444,25 @@ bool InitializeLuaInterface() {
         return false;
     }
 
-    if (MH_CreateHook(reinterpret_cast<LPVOID>(p_BIS_DLL),
-                      reinterpret_cast<LPVOID>(detoured_BIS_DLL),
-                      reinterpret_cast<LPVOID*>(&p_original_BIS_DLL)) != MH_OK) {
-        LOG_ERROR("Failed to create hook for BIS_DLL function");
+    if (MH_CreateHook(reinterpret_cast<LPVOID>(p_UnitXP),
+                      reinterpret_cast<LPVOID>(detoured_UnitXP),
+                      reinterpret_cast<LPVOID*>(&p_original_UnitXP)) != MH_OK) {
+        LOG_ERROR("Failed to create hook for UnitXP function");
         return false;
     }
 
-    if (MH_EnableHook(reinterpret_cast<LPVOID>(p_BIS_DLL)) != MH_OK) {
-        LOG_ERROR("Failed to enable hook for BIS_DLL function");
+    if (MH_EnableHook(reinterpret_cast<LPVOID>(p_UnitXP)) != MH_OK) {
+        LOG_ERROR("Failed to enable hook for UnitXP function");
         return false;
     }
 
-    LOG_INFO("Hook created and enabled at address 0x" + to_string(reinterpret_cast<unsigned long>(p_BIS_DLL)));
+    LOG_INFO("Successfully hooked UnitXP function");
 #else
     LOG_WARNING("MinHook not available - hooks not installed");
-    LOG_WARNING("BIS_DLL not hooked — Lua calls will fall through to original");
 #endif
 
     g_initialized = true;
-    LOG_INFO("BIS Lua interface initialization complete");
+    LOG_INFO("BIStranslate Lua interface initialization complete");
     return true;
 }
 
@@ -418,14 +471,14 @@ void CleanupLuaInterface() {
         return;
     }
 
-    LOG_INFO("Cleaning up BIS Lua interface...");
+    LOG_INFO("Cleaning up BIStranslate Lua interface...");
 
 #ifdef MINHOOK_AVAILABLE
-    MH_DisableHook(reinterpret_cast<LPVOID>(p_BIS_DLL));
-    MH_RemoveHook(reinterpret_cast<LPVOID>(p_BIS_DLL));
+    MH_DisableHook(reinterpret_cast<LPVOID>(p_UnitXP));
+    MH_RemoveHook(reinterpret_cast<LPVOID>(p_UnitXP));
     MH_Uninitialize();
 #endif
 
     g_initialized = false;
-    LOG_INFO("BIS Lua interface cleanup complete");
+    LOG_INFO("BIStranslate Lua interface cleanup complete");
 }

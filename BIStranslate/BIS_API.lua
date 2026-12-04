@@ -230,8 +230,86 @@ function BIS_API.GetProviderStatus()
 end
 
 -- ============================================================================
--- PROVIDER CONFIGURATION (OpenAI-compatible only)
+-- PROVIDER SELECTION
+-- Two providers only: "openai" (any OpenAI-compatible HTTP endpoint)
+-- and "volc" (Volcengine machine translation, AK/SK signed).
 -- ============================================================================
+local PROVIDERS = { "openai", "volc" }
+
+function BIS_API.GetProvider()
+    local p = BISDB and BISDB.provider or "openai"
+    if p ~= "volc" then p = "openai" end
+    return p
+end
+
+function BIS_API.SetProvider(name)
+    if name ~= "volc" then name = "openai" end
+    if BISDB then BISDB.provider = name end
+    return name
+end
+
+function BIS_API.GetProviderList()
+    return PROVIDERS
+end
+
+function BIS_API.GetProviderLabel(name)
+    name = name or BIS_API.GetProvider()
+    if name == "volc" then
+        return BISTL("Volcengine MT")
+    end
+    return BISTL("OpenAI-Compatible")
+end
+
+-- First run: pick Volcengine when AK/SK are present, otherwise OpenAI-compatible.
+-- Runs once and remembers the choice in BISDB.providerAuto, so switching the
+-- provider by hand later is never overridden.
+function BIS_API.AutoSelectProvider()
+    if not BISDB then return "openai" end
+
+    if BISDB.providerAuto then
+        return BIS_API.GetProvider()
+    end
+
+    local volcReady = BISDB.volcAccessKey and BISDB.volcAccessKey ~= ""
+        and BISDB.volcSecretKey and BISDB.volcSecretKey ~= ""
+    local openaiReady = BISDB.openaiApiKey and BISDB.openaiApiKey ~= ""
+        and BISDB.openaiApiKey ~= "test"
+
+    if volcReady and not openaiReady then
+        BISDB.provider = "volc"
+    else
+        BISDB.provider = "openai"
+    end
+    BISDB.providerAuto = true
+    return BISDB.provider
+end
+
+-- ============================================================================
+-- PROVIDER CONFIGURATION
+-- ============================================================================
+function BIS_API.ConfigureVolcMt(ak, sk, region, codePage)
+    if not dllAvailable then
+        return false, "DLL not available"
+    end
+
+    local success, result = pcall(function()
+        return BIS_DLL("BIS", "configure_volc",
+            ak or "",
+            sk or "",
+            region or "cn-north-1",
+            tostring(codePage or "utf-8"))
+    end)
+
+    if not success then
+        lastError = tostring(result)
+        return false, lastError
+    end
+
+    local ok, err = ParseBridgeResult(result)
+    lastError = err
+    return ok, err
+end
+
 function BIS_API.ConfigureOpenAICompatible(endpoint, apiKey, model, temperature)
     if not dllAvailable then
         return false, "DLL not available"
@@ -256,8 +334,15 @@ function BIS_API.ConfigureOpenAICompatible(endpoint, apiKey, model, temperature)
 end
 
 function BIS_API.HasSavedProviderConfig(provider)
-    -- Only openai is supported now
-    return BISDB and BISDB.openaiApiKey and BISDB.openaiApiKey ~= ""
+    if not BISDB then return false end
+    provider = provider or BIS_API.GetProvider()
+
+    if provider == "volc" then
+        return BISDB.volcAccessKey and BISDB.volcAccessKey ~= ""
+           and BISDB.volcSecretKey and BISDB.volcSecretKey ~= ""
+    end
+
+    return BISDB.openaiApiKey and BISDB.openaiApiKey ~= ""
 end
 
 function BIS_API.ConfigureFromSaved(force)
@@ -268,8 +353,18 @@ function BIS_API.ConfigureFromSaved(force)
         return false, "settings not loaded"
     end
 
-    if not force and not BIS_API.HasSavedProviderConfig() then
+    local provider = BIS_API.AutoSelectProvider()
+
+    if not force and not BIS_API.HasSavedProviderConfig(provider) then
         return true, nil
+    end
+
+    if provider == "volc" then
+        return BIS_API.ConfigureVolcMt(
+            BISDB.volcAccessKey or "",
+            BISDB.volcSecretKey or "",
+            BISDB.volcRegion or "cn-north-1",
+            BISDB.volcCodePage or "utf-8")
     end
 
     return BIS_API.ConfigureOpenAICompatible(
@@ -339,10 +434,11 @@ function BIS_API.Translate(text, callback)
         timestamp = GetTime()
     }
 
-    -- Source language is always auto-detected by the LLM.
+    -- Source language is auto-detected; target comes from the saved settings.
+    -- 4-argument form: requestId, text, sourceLang, targetLang (new DLL ABI).
     local targetLang = BISDB and BISDB.incomingToLang or "zh"
     local success, result = pcall(function()
-        return BIS_DLL("BIS", "translate_async", requestId, text, targetLang)
+        return BIS_DLL("BIS", "translate_async", requestId, text, "auto", targetLang)
     end)
 
     if not success then
@@ -464,10 +560,10 @@ function BIS_API.TranslateOutgoing(text, callback)
         timestamp = GetTime()
     }
 
-    -- Source language is always auto-detected by the LLM.
+    -- Source language is auto-detected; target comes from the saved settings.
     local targetLang = BISDB and BISDB.outgoingToLang or "en"
     local success, result = pcall(function()
-        return BIS_DLL("BIS", "translate_async", requestId, text, targetLang)
+        return BIS_DLL("BIS", "translate_async", requestId, text, "auto", targetLang)
     end)
 
     if not success then

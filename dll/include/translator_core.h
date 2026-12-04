@@ -16,9 +16,13 @@
 #include <vector>
 #include <utility>
 
-// Translation provider mode — only OpenAI-compatible is supported
+// Translation provider mode
 enum class TranslationProvider {
-    OPENAI_COMPATIBLE = 0
+    GOOGLE = 0,
+    OPENAI_COMPATIBLE = 1,
+    CUSTOM_HTTP = 2,
+    GOOGLE_FREE = 3,
+    VOLC_MT = 4
 };
 
 // Translation result codes
@@ -40,9 +44,9 @@ struct AsyncRequest {
     std::string targetLang;
     DWORD timestamp;
 
-    AsyncRequest() : sourceLang("auto"), targetLang("en"), timestamp(0) {}
+    AsyncRequest() : sourceLang("zh"), targetLang("en"), timestamp(0) {}
     AsyncRequest(const std::string& id, const std::string& t,
-                 const std::string& src = "auto", const std::string& tgt = "en")
+                 const std::string& src = "zh", const std::string& tgt = "en")
         : requestId(id), text(t), sourceLang(src), targetLang(tgt), timestamp(GetTickCount()) {}
 };
 
@@ -75,14 +79,31 @@ private:
     std::unordered_map<std::string, CacheEntry> cache;
     bool initialized;
 
-    // Provider mode — always OPENAI_COMPATIBLE
+    // Provider mode
     TranslationProvider provider;
     mutable std::mutex configMutex;
+
+    std::string googleApiKey;
 
     std::string openaiEndpoint;
     std::string openaiApiKey;
     std::string openaiModel;
     double openaiTemperature;
+
+    std::string customEndpoint;
+    std::string customApiKey;
+    std::string customAuthHeader;
+    std::string customAuthScheme;
+    std::string customRequestTemplate;
+    std::string customResponsePath;
+
+    // Volcengine Machine Translation provider settings
+    std::string volcAk;
+    std::string volcSk;
+    std::string volcRegion;      // cn-north-1
+    std::string volcService;     // translate
+    std::string volcHost;        // translate.volcengineapi.com
+    std::string volcCodePage;    // source text code page: "utf-8" (default) or e.g. "1251"
 
     std::string lastError;
     DWORD lastHttpStatus;
@@ -111,12 +132,20 @@ private:
     // Helper methods
     std::string UrlEncode(const std::string& text);
     ParsedUrl ParseUrl(const std::string& url) const;
-    std::string HttpsJsonRequest(const ParsedUrl& url,
+    std::string JsonRequest(const ParsedUrl& url,
                                  const std::string& postData,
                                  const std::vector<std::pair<std::string, std::string>>& headers,
                                  DWORD& statusCode,
                                  bool useGet = false);
+    TranslationResult TranslateWithGoogle(const std::string& text, std::string& result,
+                                          const std::string& sourceLang, const std::string& targetLang);
+    TranslationResult TranslateWithGoogleFree(const std::string& text, std::string& result,
+                                              const std::string& sourceLang, const std::string& targetLang);
     TranslationResult TranslateWithOpenAI(const std::string& text, std::string& result,
+                                          const std::string& sourceLang, const std::string& targetLang);
+    TranslationResult TranslateWithCustom(const std::string& text, std::string& result,
+                                          const std::string& sourceLang, const std::string& targetLang);
+    TranslationResult TranslateWithVolcMt(const std::string& text, std::string& result,
                                           const std::string& sourceLang, const std::string& targetLang);
     void CleanExpiredCache();
     bool StartRuntime();
@@ -130,10 +159,22 @@ public:
     TranslationClient();
     ~TranslationClient();
 
+    bool ConfigureGoogle(const std::string& googleApiKey);
+    bool ConfigureGoogleFree();
     bool ConfigureOpenAICompatible(const std::string& endpoint,
                                    const std::string& apiKey,
                                    const std::string& model,
                                    double temperature = 0.0);
+    bool ConfigureCustomHttp(const std::string& endpoint,
+                             const std::string& apiKey,
+                             const std::string& authHeader,
+                             const std::string& authScheme,
+                             const std::string& requestTemplate,
+                             const std::string& responsePath);
+    bool ConfigureVolcMt(const std::string& ak,
+                         const std::string& sk,
+                         const std::string& region = "cn-north-1",
+                         const std::string& codePage = "utf-8");
     bool LoadConfigFromIni();
     void Cleanup();
     bool IsInitialized() const { return initialized; }
@@ -146,13 +187,13 @@ public:
     std::string GetLastError() const;
     DWORD GetLastHttpStatus() const { return lastHttpStatus; }
 
-    // Synchronous translation with configurable language direction (source is always auto-detect)
+    // Synchronous translation with configurable language direction
     TranslationResult TranslateText(const std::string& text, std::string& result,
-                                    const std::string& sourceLang = "auto", const std::string& targetLang = "en");
+                                    const std::string& sourceLang = "zh", const std::string& targetLang = "en");
 
-    // Async translation methods with configurable language direction (source is always auto-detect)
+    // Async translation methods with configurable language direction
     bool TranslateAsync(const std::string& requestId, const std::string& text,
-                        const std::string& sourceLang = "auto", const std::string& targetLang = "en");
+                        const std::string& sourceLang = "zh", const std::string& targetLang = "en");
     bool PollResult(std::string& requestId, std::string& translation, std::string& error);
     size_t GetPendingCount();
 };

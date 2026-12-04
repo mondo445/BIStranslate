@@ -3,7 +3,7 @@
 #include <string>
 #include <cstdint>
 
-// Lua C API function pointers (following WoW 1.12 UnitXP hook pattern)
+// Lua C API function pointers (following UnitXP_SP3 pattern)
 typedef int(__fastcall* LUA_CFUNCTION)(void* L);
 typedef void(__fastcall* LUA_PUSHSTRING)(void* L, const char* s);
 typedef void(__fastcall* LUA_PUSHBOOLEAN)(void* L, int boolean_value);
@@ -17,8 +17,8 @@ typedef int(__fastcall* LUA_ISNUMBER)(void* L, int index);
 typedef int(__fastcall* LUA_ISSTRING)(void* L, int index);
 typedef void* (__fastcall* GETCONTEXT)(void);
 
-// Main BIS command handler (internal hook function)
-int __fastcall detoured_BIS_DLL(void* L);
+// Main WoWTranslate command handler (internal hook function)
+int __fastcall detoured_UnitXP(void* L);
 
 // Lua interface functions
 bool InitializeLuaInterface();

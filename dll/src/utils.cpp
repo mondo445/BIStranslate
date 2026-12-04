@@ -1,4 +1,4 @@
-// utils.cpp - Utility functions for BIStranslator
+// utils.cpp - Utility functions for WoWTranslate
 
 #include <windows.h>
 #include <string>
@@ -90,31 +90,22 @@ string GetCurrentTimestamp() {
 }
 
 string GetDllPath() {
-    wchar_t path[MAX_PATH];
+    char path[MAX_PATH];
     HMODULE hModule = nullptr;
 
     // Get handle to this DLL
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                          (LPCWSTR)&GetDllPath, &hModule) == 0) {
+                          (LPCSTR)&GetDllPath, &hModule) == 0) {
         return "";
     }
 
-    // Get the full path using wide (UTF-16) API — works on all locale versions
-    // including Russian/Cyrillic WoW installs where ANSI paths may fail.
-    DWORD len = GetModuleFileNameW(hModule, path, MAX_PATH);
-    if (len == 0 || len == MAX_PATH) {
+    // Get the full path
+    if (GetModuleFileNameA(hModule, path, MAX_PATH) == 0) {
         return "";
     }
 
-    // Convert UTF-16 wide string to std::string (UTF-8)
-    int size = WideCharToMultiByte(CP_UTF8, 0, path, len, nullptr, 0, nullptr, nullptr);
-    if (size == 0) {
-        return "";
-    }
-    string utf8(size, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, path, len, &utf8[0], size, nullptr, nullptr);
-    return utf8;
+    return string(path);
 }
 
 vector<string> SplitString(const string& str, char delimiter) {

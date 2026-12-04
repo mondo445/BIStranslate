@@ -57,6 +57,14 @@ end
 local SPLIT_DELAY = 0.5        -- seconds between the two halves of a split message
 local MAX_CHAT_BYTES = 255     -- client chat limit
 
+-- Channels where a long bilingual pair may be sent as two separate messages.
+-- WHISPER and BATTLEGROUND are included to match the v2 behaviour; both can be
+-- switched off wholesale with /bis split off.
+local SPLIT_CHANNELS = {
+    SAY = true, YELL = true, PARTY = true, GUILD = true,
+    RAID = true, CHANNEL = true, WHISPER = true, BATTLEGROUND = true,
+}
+
 -- Strip the tag; returns cleaned text, whether a tag was present, and
 -- for the new format: sender's incoming language code and outgoing language code.
 local function StripTag(text)
@@ -101,6 +109,44 @@ local function TruncateUtf8(text, maxBytes)
         end
     end
     return string.sub(text, 1, cut) .. "..."
+end
+
+-- Cut into head/tail at a UTF-8 boundary without adding an ellipsis.
+-- Returns head="" when maxBytes is too small to hold one character.
+local function SplitUtf8At(text, maxBytes)
+    if not text then return "", "" end
+    local len = string.len(text)
+    if len <= maxBytes then return text, "" end
+    local cut = maxBytes
+    if cut < 1 then cut = 1 end
+    while cut > 0 and cut < len do
+        local b = string.byte(text, cut + 1)
+        if b and b >= 128 and b <= 191 then
+            cut = cut - 1
+        else
+            break
+        end
+    end
+    if cut < 1 then cut = 1 end
+    return string.sub(text, 1, cut), string.sub(text, cut + 1)
+end
+
+-- Cut text into as many pieces as needed, each at most maxBytes, never
+-- splitting a UTF-8 character. Used for the "long message" split.
+local function SplitUtf8Chunks(text, maxBytes)
+    local chunks = {}
+    local rest = text or ""
+    if maxBytes < 4 then maxBytes = 4 end
+    while string.len(rest) > maxBytes do
+        local head, tail = SplitUtf8At(rest, maxBytes)
+        if head == "" then break end
+        table.insert(chunks, head)
+        rest = tail
+    end
+    if string.len(rest) > 0 then
+        table.insert(chunks, rest)
+    end
+    return chunks
 end
 
 -- Throttled send queue: two halves must never leave in the same frame.
@@ -323,10 +369,15 @@ end
 
 local defaults = {
     enabled = true,
+    -- Provider: "openai" (OpenAI-compatible HTTP) or "volc" (Volcengine MT)
     provider = "openai",
     openaiEndpoint = "http://localhost:11434/v1/chat/completions",
     openaiApiKey = "test",
     openaiModel = "translategemma",
+    volcAccessKey = "",
+    volcSecretKey = "",
+    volcRegion = "cn-north-1",
+    volcCodePage = "utf-8",
     debugMode = false,
     -- Outgoing translation settings
     outgoingEnabled = true,
@@ -351,6 +402,9 @@ local defaults = {
     alwaysShowOriginal = true,      -- Always show original locally when bi-lingual split disabled; strip bilingual suffix when {##} code matches our language
     delayTranslationStart = false,  -- If true, start translation immediately; if false, defer to PLAYER_LOGIN
     glossaryEnabled = true,         -- Pre-translate known gaming terms before LLM
+    pauseWhenAFK = true,            -- Skip incoming translation while the player is AFK
+    nameTooltips = true,            -- Add a translated line to unit/chat-link tooltips for CJK player names
+    splitBilingualByChannel = true, -- Long bilingual output: send EN and ZH as two messages on party/guild/raid/say/yell/channel
     -- Language settings: source is auto-detected by the LLM.
     incomingToLang = "zh",   -- what incoming messages are translated TO (also drives UI locale)
     outgoingToLang = "en",   -- what outgoing messages are translated TO
@@ -384,6 +438,11 @@ local function DebugLog(a1, a2, a3, a4, a5)
             BIS_DLL("BIS", "log", logEntry)
         end)
     end
+end
+
+-- Sink used by BIS_Cache.lua and BIS_ItemNames.lua (they check for it at call time).
+function BIS_Trace(a, b, c, d)
+    DebugLog(a, b, c, d)
 end
 
 -- ============================================================================
@@ -491,6 +550,11 @@ local function LocalizeHyperlink(link)
         if itemId then
             -- GetItemInfo returns: name, link, quality, iLevel, ...
             local itemName, itemLink = GetItemInfo(itemId)
+            -- Fallback: the name store / shipped table (WDB wipe, or the item was
+            -- never seen in this session).
+            if not itemName and BIS_GetItemName then
+                itemName = BIS_GetItemName(itemId)
+            end
             DebugLog("  GetItemInfo returned:", itemName or "nil")
 
             if itemName then
@@ -524,11 +588,20 @@ end
 local function ResolveItemNameForLink(itemId)
     if not itemId then return nil, false end
 
-    -- Direct WDB lookup first
-    local itemName = GetItemInfo(itemId)
-    if itemName then
-        DebugLog("ResolveItemNameForLink: found in WDB:", itemName)
-        return itemName, true
+    -- Client WDB first, then the saved name store, then the shipped static table
+    -- (BIS_ItemNames.lua). The store matters when the WDB folder was wiped.
+    if BIS_GetItemName then
+        local name, fromClient = BIS_GetItemName(itemId)
+        if name then
+            DebugLog("ResolveItemNameForLink: resolved:", name)
+            return name, fromClient
+        end
+    else
+        local itemName = GetItemInfo(itemId)
+        if itemName then
+            DebugLog("ResolveItemNameForLink: found in WDB:", itemName)
+            return itemName, true
+        end
     end
 
     DebugLog("ResolveItemNameForLink: item not in WDB, returning nil")
@@ -742,7 +815,9 @@ local function SplitIntoSegmentsIncoming(text)
     return segments
 end
 
--- Outgoing variant: preserve hyperlinks exactly as typed (no resolution).
+-- Outgoing variant: hyperlinks keep their link data; item links are rebuilt with
+-- the English name when the message is being sent in English, so the receiver
+-- reads "Linen Cloth" instead of the sender's localized name.
 local function SplitIntoSegmentsOutgoing(text)
     local segments = {}
     local hyperlinks = FindAllHyperlinks(text)
@@ -753,6 +828,8 @@ local function SplitIntoSegmentsOutgoing(text)
         end
         return segments
     end
+
+    local wantEnglish = BISDB and BISDB.outgoingToLang == "en"
 
     local lastEnd = 0
     local segIndex = 0
@@ -765,8 +842,24 @@ local function SplitIntoSegmentsOutgoing(text)
             end
         end
 
-        -- Preserve hyperlink exactly as typed
-        table.insert(segments, {type = "link", content = link.content})
+        -- Preserve hyperlink exactly as typed, unless an English item name is known.
+        local content = link.content
+        if wantEnglish then
+            local linkType, linkData, displayText, colorCode = ParseHyperlink(content)
+            if linkType == "item" then
+                local itemId = GetItemIdFromLinkData(linkData)
+                local englishName = itemId and BIS_GetItemNameEN(itemId) or nil
+                if englishName and englishName ~= displayText then
+                    if colorCode then
+                        content = "|c" .. colorCode .. "|Hitem:" .. linkData .. "|h[" .. englishName .. "]|h|r"
+                    else
+                        content = "|Hitem:" .. linkData .. "|h[" .. englishName .. "]|h"
+                    end
+                end
+            end
+        end
+
+        table.insert(segments, {type = "link", content = content})
         lastEnd = link.endPos
     end
 
@@ -1305,6 +1398,18 @@ local function HookChatFrames()
                     return
                 end
 
+                -- AFK pause: while the /afk flag is up the player is away from the
+                -- keyboard, so incoming lines are left untranslated (no API spend).
+                if BISDB.pauseWhenAFK then
+                    local afk = false
+                    local ok, value = pcall(UnitIsAFK, "player")
+                    if ok then afk = value and true or false end
+                    if afk then
+                        frameOriginalAddMessage(self, text, r, g, b, id, holdTime)
+                        return
+                    end
+                end
+
                 -- Check incoming channel filter
                 if currentIncomingChannel then
                     local channels = BISDB.channels
@@ -1829,10 +1934,15 @@ end
 
 -- Send outgoing translated messages with optional bilingual split features.
 -- Two independent features:
--- 1. bilingualSplitEnabled: Append "//" + original text after translated message
--- 2. splitLongEnabled: Split messages into two separate sends when they exceed 255 bytes
---    When disabled (and bilingualSplit also disabled): send original as separate line,
---    so the sender can see what they typed
+-- 1. bilingualSplitEnabled: Append " // " + original text after translated message
+-- 2. splitLongEnabled: allow one text longer than a single message to continue
+--    in following messages instead of being cut off
+-- 3. splitBilingualByChannel: on the channels listed in SPLIT_CHANNELS, send the
+--    pair as two messages (original first, translation SPLIT_DELAY later) when it
+--    does not fit in one.
+-- Invariants: every message we send is <= 255 bytes including the {##} tag, and
+-- no UTF-8 character is ever split. When a channel may not be split, the line is
+-- shrunk to fit instead of being left for the client to truncate.
 -- The {##} tag is always appended to outgoing messages for re-translation prevention.
 local function SendBilingual(queued, original, translated)
     local chatType = queued.chatType
@@ -1843,27 +1953,81 @@ local function SendBilingual(queued, original, translated)
     -- Generate the sender's language-specific tag and compute its actual byte length.
     local wtTag = GetBitTag()
     local wtTagLen = string.len(wtTag)
-
-    -- Debug: log feature states
-    DebugLog("SendBilingual called, bilingualSplit=" .. tostring(BISDB.bilingualSplitEnabled) .. " splitLong=" .. tostring(BISDB.splitLongEnabled))
-
-    -- Each message has to fit on its own once the tag is appended.
     local tagRoom = MAX_CHAT_BYTES - wtTagLen
-    original = TruncateUtf8(original, tagRoom) or ""
-    translated = TruncateUtf8(translated, tagRoom) or ""
+    if tagRoom < 8 then tagRoom = 8 end
 
     -- Determine message format based on feature settings
-    local useBilingual = BISDB.bilingualSplitEnabled or false
-    local useSplitLong = BISDB.splitLongEnabled or false
+    local useBilingual = BISDB.bilingualSplitEnabled and true or false
+    local useSplitLong = BISDB.splitLongEnabled and true or false
+    local splitOK = (BISDB.splitBilingualByChannel ~= false) and SPLIT_CHANNELS[chatType] and true or false
 
-    -- Build the message format based on feature settings
+    DebugLog("SendBilingual called, bilingual=" .. tostring(useBilingual)
+        .. " splitLong=" .. tostring(useSplitLong)
+        .. " splitChannel=" .. tostring(splitOK)
+        .. " chatType=" .. tostring(chatType)
+        .. " origBytes=" .. string.len(original)
+        .. " transBytes=" .. string.len(translated))
+
+    -- Send a list of ready-made pieces, one message each, SPLIT_DELAY apart.
+    -- Returns the delay at which the next piece would be due.
+    local function SendPieces(pieces, startDelay)
+        local delay = startDelay or 0
+        for i = 1, table.getn(pieces) do
+            local piece = pieces[i]
+            if piece and piece ~= "" then
+                QueueSend(piece .. wtTag, chatType, queued.language, queued.channel, delay)
+                DebugLog("  queued piece " .. i .. " (" .. string.len(piece) .. "B) at +" .. delay .. "s")
+                delay = delay + SPLIT_DELAY
+            end
+        end
+        return delay
+    end
+
+    -- One text -> one or more pieces, depending on whether it may continue.
+    local function PrepareParts(text, allowMulti)
+        if string.len(text) <= tagRoom then
+            return { text }
+        end
+        if allowMulti then
+            return SplitUtf8Chunks(text, tagRoom)
+        end
+        return { TruncateUtf8(text, tagRoom) or "" }
+    end
+
     if useBilingual then
-        -- Bilingual split: combine original // translated in one message
         local combined = original .. " // " .. translated .. wtTag
-        DebugLog("Bilingual split enabled, sending original + translated")
-        DebugLog("Sending combined bilingual message")
-        QueueSend(combined, chatType, queued.language, queued.channel, 0)
-        DebugLog("Send combined:", combined)
+        if string.len(combined) <= MAX_CHAT_BYTES then
+            DebugLog("Send combined bilingual message")
+            QueueSend(combined, chatType, queued.language, queued.channel, 0)
+            return
+        end
+
+        if splitOK then
+            -- Original first, translation after: the receiver reads their own
+            -- language second, which is what the two-line format is for.
+            DebugLog("Bilingual pair exceeds " .. MAX_CHAT_BYTES .. "B, splitting by channel")
+            local pieces = PrepareParts(original, useSplitLong)
+            local nextDelay = SendPieces(pieces, 0)
+            SendPieces(PrepareParts(translated, useSplitLong), nextDelay)
+            return
+        end
+
+        -- Channel may not be split: shrink both halves so the line fits and
+        -- keeps its trailing tag. Never hand an over-255B line to the client.
+        DebugLog("Channel not splittable, shrinking bilingual line to fit")
+        local budget = MAX_CHAT_BYTES - wtTagLen - 4 -- 4 = " // "
+        if budget < 16 then budget = 16 end
+        local line = ""
+        while budget > 12 do
+            local roomForFirst = math.floor(budget / 2)
+            local roomForSecond = budget - roomForFirst
+            local a = TruncateUtf8(original, roomForFirst) or ""
+            local b = TruncateUtf8(translated, roomForSecond) or ""
+            line = a .. " // " .. b .. wtTag
+            if string.len(line) <= MAX_CHAT_BYTES then break end
+            budget = budget - 4
+        end
+        QueueSend(line, chatType, queued.language, queued.channel, 0)
         return
     end
 
@@ -1875,9 +2039,12 @@ local function SendBilingual(queued, original, translated)
         DEFAULT_CHAT_FRAME:AddMessage("(" .. original .. ")", info.r, info.g, info.b, info.id)
         DebugLog("Displayed local original:", original)
     end
-    DebugLog("Send translated:", translated .. wtTag)
-    QueueSend(translated .. wtTag, chatType, queued.language, queued.channel, 0)
-    return
+
+    -- Translation only: continue in a second message when the channel allows it,
+    -- otherwise keep one shrunk message.
+    local pieces = PrepareParts(translated, splitOK and useSplitLong)
+    DebugLog("Send translated in " .. table.getn(pieces) .. " message(s)")
+    SendPieces(pieces, 0)
 end
 
 -- Hooked SendChatMessage for outgoing translation
@@ -1953,6 +2120,22 @@ local function HookedSendChatMessage(msg, chatType, language, channel)
         end
     end
 
+    -- Chinese item names typed as plain text (no link): replace with the English
+    -- name from the shipped table so the receiver reads a real item name.
+    if outgoingLang == "en" and BIS_ReplaceItemNames then
+        local replaced = BIS_ReplaceItemNames(msgToTranslate)
+        if replaced and replaced ~= msgToTranslate then
+            msgToTranslate = replaced
+            if not glossaryApplied then
+                glossaryApplied = true
+                glossaryReplacement = msgToTranslate
+            else
+                glossaryReplacement = msgToTranslate
+            end
+            DebugLog("Item names applied (ZH→EN):", msgToTranslate)
+        end
+    end
+
     -- Split message into segments (text and hyperlinks) — outgoing variant preserves links exactly as typed
     local segments = SplitIntoSegmentsOutgoing(msgToTranslate)
     DebugLog("Outgoing segments:", table.getn(segments))
@@ -2002,9 +2185,13 @@ local function HookedSendChatMessage(msg, chatType, language, channel)
     -- (it is already in the target language — no API needed).
     if totalSegs == 0 then
         DebugLog("Outgoing has no translatable content, sending ", msgToTranslate)
-        -- Send bilingual format: original // glossary-replaced (mimics SendBilingual without queueing)
-        local bilingual = msg .. " // " .. msgToTranslate .. GetBitTag()
-        originalSendChatMessage(bilingual, chatType, language, channel)
+        -- Nothing to send to the API: pass the glossary-replaced text through the
+        -- normal bilingual path so the 255-byte rule and the channel split still apply.
+        SendBilingual({
+            chatType = chatType,
+            language = language,
+            channel = channel,
+        }, msg, msgToTranslate)
         return
     end
 
@@ -2228,7 +2415,7 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
         local targetLangOut = BISDB.outgoingToLang or "en"
 
         DEFAULT_CHAT_FRAME:AddMessage("  DLL: " .. dllStatus .. bt)
-        DEFAULT_CHAT_FRAME:AddMessage("  Provider: OpenAI-compatible (" .. readyStatus .. ")" .. bt)
+        DEFAULT_CHAT_FRAME:AddMessage("  Provider: " .. BIS_API.GetProviderLabel() .. " (" .. readyStatus .. ")" .. bt)
         DEFAULT_CHAT_FRAME:AddMessage("  Configured: " .. configuredStatus .. bt)
         if providerStatus.endpoint and providerStatus.endpoint ~= "" then
             DEFAULT_CHAT_FRAME:AddMessage("  Endpoint: " .. providerStatus.endpoint .. bt)
@@ -2242,6 +2429,8 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
         DEFAULT_CHAT_FRAME:AddMessage("  Incoming (auto -> " .. targetLangIn .. "): " .. (translationOn and "|cFF00FF00ON|r" or "|cFFFF0000OFF|r") .. bt)
         DEFAULT_CHAT_FRAME:AddMessage("  Outgoing (auto -> " .. targetLangOut .. "): " .. (translationOn and "|cFF00FF00ON|r" or "|cFFFF0000OFF|r") .. bt)
         DEFAULT_CHAT_FRAME:AddMessage("  Cached translations: " .. cacheStats.entries .. bt)
+        DEFAULT_CHAT_FRAME:AddMessage("  Dictionary entries: " .. (cacheStats.dictEntries or 0) .. bt)
+        DEFAULT_CHAT_FRAME:AddMessage("  Shared dictionary entries: " .. (cacheStats.sharedEntries or 0) .. bt)
         DEFAULT_CHAT_FRAME:AddMessage("  Cache hit rate: " .. string.format("%.1f%%", cacheStats.hitRate) .. bt)
         DEFAULT_CHAT_FRAME:AddMessage("  Pending API requests: " .. pendingCount .. bt)
         DEFAULT_CHAT_FRAME:AddMessage("  Queued incoming: " .. queuedCount .. bt)
@@ -2452,9 +2641,140 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
             DEFAULT_CHAT_FRAME:AddMessage("[BIS] No translated lines yet" .. bt)
         else
             for i = 1, table.getn(list) do
-                DEFAULT_CHAT_FRAME:AddMessage("  " .. i .. ". " .. string.sub(list[i][2], 1, 80) .. bt)
+                DEFAULT_CHAT_FRAME:AddMessage("  " .. i .. ". " .. string.sub(list[i][1], 1, 60) .. bt)
+                DEFAULT_CHAT_FRAME:AddMessage("     -> " .. string.sub(list[i][2], 1, 60) .. bt)
+            end
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Use /bis fix <n> <text> to correct a line" .. bt)
+        end
+
+    elseif cmd == "fix" then
+        local bt = GetBitTag()
+        local numStr, fixedText = BIS_API.strsplit(" ", arg or "", 2)
+        local n = tonumber(numStr or "")
+        if not n or not fixedText or fixedText == "" then
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Usage: /bis fix <n> <correct text>" .. bt)
+        elseif BIS_FixRecent(n, fixedText) then
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Line " .. n .. " saved to dictionary" .. bt)
+        else
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] No such recent line: " .. tostring(n) .. bt)
+        end
+
+    elseif cmd == "dict" then
+        local bt = GetBitTag()
+        local sub, rest = BIS_API.strsplit(" ", arg or "", 2)
+        sub = sub or ""
+
+        if sub == "" or sub == "count" then
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Dictionary: " .. BIS_DictCount()
+                .. ", shared: " .. BIS_SharedCount() .. bt)
+            DEFAULT_CHAT_FRAME:AddMessage("  /bis dict <source> = <translation>" .. bt)
+            DEFAULT_CHAT_FRAME:AddMessage("  /bis dict del <source>" .. bt)
+        elseif string.lower(sub) == "del" then
+            if rest and BIS_DictDel(rest) then
+                DEFAULT_CHAT_FRAME:AddMessage("[BIS] Removed from dictionary" .. bt)
+            else
+                DEFAULT_CHAT_FRAME:AddMessage("[BIS] Not in dictionary: " .. tostring(rest) .. bt)
+            end
+        elseif string.lower(sub) == "clear" then
+            BISDICT = {}
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Dictionary cleared" .. bt)
+        else
+            -- "/bis dict <source> = <translation>"
+            local entry = arg or ""
+            local sepPos = string.find(entry, " = ", 1, true)
+            if sepPos then
+                local source = string.sub(entry, 1, sepPos - 1)
+                local target = string.sub(entry, sepPos + 3)
+                if BIS_DictSet(source, target) then
+                    DEFAULT_CHAT_FRAME:AddMessage("[BIS] Dictionary entry saved" .. bt)
+                else
+                    DEFAULT_CHAT_FRAME:AddMessage("[BIS] Empty source or translation" .. bt)
+                end
+            else
+                DEFAULT_CHAT_FRAME:AddMessage("[BIS] Usage: /bis dict <source> = <translation>" .. bt)
             end
         end
+
+    elseif cmd == "provider" then
+        local bt = GetBitTag()
+        local wanted = string.lower(BIS_API.trim(arg or ""))
+        if wanted == "openai" or wanted == "volc" then
+            BIS_API.SetProvider(wanted)
+            local ok, err = BIS_ApplyProviderConfig(true)
+            if ok then
+                DEFAULT_CHAT_FRAME:AddMessage("[BIS] Provider: " .. BIS_API.GetProviderLabel() .. bt)
+            else
+                DEFAULT_CHAT_FRAME:AddMessage("[BIS] Provider saved, not configured: " .. (err or "unknown") .. bt)
+            end
+        else
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Provider: " .. BIS_API.GetProviderLabel() .. bt)
+            DEFAULT_CHAT_FRAME:AddMessage("  /bis provider openai|volc" .. bt)
+        end
+
+    elseif cmd == "volcak" or cmd == "volcsk" or cmd == "volcregion" or cmd == "volccodepage" then
+        local bt = GetBitTag()
+        local value = BIS_API.trim(arg or "")
+        if value == "" then
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] " .. cmd .. " = " ..
+                tostring(BISDB[cmd == "volcak" and "volcAccessKey"
+                    or cmd == "volcsk" and "volcSecretKey"
+                    or cmd == "volcregion" and "volcRegion"
+                    or "volcCodePage"]) .. bt)
+        else
+            if cmd == "volcak" then BISDB.volcAccessKey = value
+            elseif cmd == "volcsk" then BISDB.volcSecretKey = value
+            elseif cmd == "volcregion" then BISDB.volcRegion = value
+            else BISDB.volcCodePage = value end
+            DEFAULT_CHAT_FRAME:AddMessage("[BIS] Saved." .. bt)
+            if BIS_API.GetProvider() == "volc" then
+                local ok, err = BIS_ApplyProviderConfig(true)
+                DEFAULT_CHAT_FRAME:AddMessage(ok and "[BIS] Volcengine MT configured" or
+                    ("[BIS] Volcengine MT not configured: " .. (err or "unknown")) .. bt)
+            end
+        end
+
+    elseif cmd == "test" or cmd == "testout" then
+        local bt = GetBitTag()
+        local outgoing = (cmd == "testout")
+        local sample = arg
+        if not sample or sample == "" then
+            sample = outgoing and BISTL("Test message, please ignore.") or "Hello, how are you?"
+        end
+        DEFAULT_CHAT_FRAME:AddMessage("[BIS] Test " .. (outgoing and "outgoing" or "incoming")
+            .. ": " .. sample .. bt)
+        local translate = outgoing and BIS_API.TranslateOutgoing or BIS_API.Translate
+        local ok, err = translate(sample, function(result, err)
+            local b = GetBitTag()
+            if result then
+                DEFAULT_CHAT_FRAME:AddMessage("  |cFF00FF00OK|r -> " .. result .. b)
+            else
+                DEFAULT_CHAT_FRAME:AddMessage("  |cFFFF0000FAILED|r " .. tostring(err) .. b)
+            end
+        end)
+        if not ok then
+            DEFAULT_CHAT_FRAME:AddMessage("  |cFFFF0000Not queued|r " .. tostring(err) .. bt)
+        end
+
+    elseif cmd == "names" then
+        local bt = GetBitTag()
+        local staticEN, staticZH = 0, 0
+        if BIS_ItemEN then for _ in pairs(BIS_ItemEN) do staticEN = staticEN + 1 end end
+        if BIS_ItemZH then for _ in pairs(BIS_ItemZH) do staticZH = staticZH + 1 end end
+        local stored = 0
+        if BISItemNames then for k in pairs(BISItemNames) do if type(k) == "number" then stored = stored + 1 end end end
+        DEFAULT_CHAT_FRAME:AddMessage("[BIS] Item names: stored " .. stored
+            .. ", EN table " .. staticEN .. ", ZH->EN table " .. staticZH .. bt)
+
+    elseif cmd == "split" then
+        local bt = GetBitTag()
+        local value = string.lower(BIS_API.trim(arg or ""))
+        if value == "on" then
+            BISDB.splitBilingualByChannel = true
+        elseif value == "off" then
+            BISDB.splitBilingualByChannel = false
+        end
+        DEFAULT_CHAT_FRAME:AddMessage("[BIS] Split bilingual by channel: "
+            .. (BISDB.splitBilingualByChannel and "ON" or "OFF") .. bt)
 
     -- =====================================================================
     -- CONFIGURATION UI COMMANDS
@@ -2465,15 +2785,28 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
     else
         local bt = GetBitTag()
         local help = BIS_GetHelpText()
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis on|enable" .. bt .. "          " .. help[1])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis off|disable" .. bt .. "       " .. help[2])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis status" .. bt .. "            " .. help[3])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis debug" .. bt .. "             " .. help[4])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis log" .. bt .. "               " .. help[5])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis clearlog" .. bt .. "          " .. help[6])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis clearcache" .. bt .. "        " .. help[7])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis recent" .. bt .. "            " .. help[8])
-        DEFAULT_CHAT_FRAME:AddMessage("  /bis show|config|options" .. bt .. "  " .. help[9])
+        local cmdList = {
+            { "on|enable", 1 },
+            { "off|disable", 2 },
+            { "status", 3 },
+            { "debug", 4 },
+            { "log", 5 },
+            { "clearlog", 6 },
+            { "clearcache", 7 },
+            { "recent", 8 },
+            { "show|config|options", 9 },
+            { "provider openai|volc", 10 },
+            { "volcak|volcsk|volcregion|volccodepage <v>", 11 },
+            { "dict [<src> = <dst>|del|clear]", 12 },
+            { "fix <n> <text>", 13 },
+            { "test|testout [text]", 14 },
+            { "names", 15 },
+            { "split on|off", 16 },
+        }
+        for i = 1, table.getn(cmdList) do
+            local text = help[cmdList[i][2]] or cmdList[i][1]
+            DEFAULT_CHAT_FRAME:AddMessage("  /bis " .. cmdList[i][1] .. bt .. "  " .. text)
+        end
     end
 end
 

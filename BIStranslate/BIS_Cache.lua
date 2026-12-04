@@ -1,7 +1,9 @@
 -- BIS_Cache.lua
--- Translation cache (SavedVariables) with usage ranking.
+-- Translation cache (SavedVariables) with usage ranking and a user dictionary.
 --
--- BISCACHE[text] = { translation, hits, lastDay }   (legacy: plain string)
+-- Lookup order for every cache read: user dictionary -> cache -> shared (community) dictionary.
+--   BISDICT[text]  = translation   curated by the user (/bis dict), never pruned
+--   BISCACHE[text] = { translation, hits, lastDay }   (legacy: plain string)
 --
 -- Pruning runs once per login (never mid-session, so no hitching):
 --   * entries seen only once and unused for STALE_DAYS are deleted
@@ -10,6 +12,7 @@
 --   * entries seen at least KEEP_HITS times are protected (they act as the learned dictionary)
 
 BISCACHE = BISCACHE or {}
+BISDICT  = BISDICT  or {}
 
 local MAX_ENTRIES = 8000
 local PRUNE_TO    = 6000
@@ -28,7 +31,8 @@ local function Today()
     return 0   -- no clock available: age-based pruning is skipped, size-based pruning still works
 end
 
--- Last translated lines (newest first), for diagnostic listing via /bis recent.
+-- Last translated lines (newest first), for diagnostic listing via /bis recent
+-- and for fixing a bad line with /bis fix without retyping the source text.
 local recent = {}
 local RECENT_MAX = 8
 
@@ -51,8 +55,15 @@ local function Remember(key, translation, tier)
     Trace("Lookup hit:", tier or "save", string.sub(key, 1, 40))
 end
 
--- Check if a translation exists in the cache
+-- Check if a translation exists (user dictionary first, then cache, then shared dictionary)
 function BIS_CacheGet(text)
+    local dict = BISDICT
+    if type(dict) == "table" and dict[text] then
+        cacheHits = cacheHits + 1
+        Remember(text, dict[text], "dictionary")
+        return dict[text], true
+    end
+
     local e = BISCACHE[text]
     if e then
         cacheHits = cacheHits + 1
@@ -70,6 +81,14 @@ function BIS_CacheGet(text)
         end
         Remember(text, e, "cache(legacy)")
         return e, true   -- legacy plain string; upgraded at next login prune
+    end
+
+    -- Community dictionary (read-only, shipped with the addon, not saved to SavedVariables)
+    local shared = BIS_SHARED_DICT
+    if type(shared) == "table" and shared[text] then
+        cacheHits = cacheHits + 1
+        Remember(text, shared[text], "shared")
+        return shared[text], true
     end
 
     cacheMisses = cacheMisses + 1
@@ -90,6 +109,50 @@ function BIS_CacheSave(text, translation, quiet)
         return true
     end
     return false
+end
+
+-- ---------------------------------------------------------------------------
+-- User dictionary (never pruned, wins over cache and shared dictionary)
+-- ---------------------------------------------------------------------------
+function BIS_DictSet(text, translation)
+    if not text or not translation or text == "" or translation == "" then return false end
+    if type(BISDICT) ~= "table" then BISDICT = {} end
+    BISDICT[text] = translation
+    return true
+end
+
+function BIS_DictDel(text)
+    if type(BISDICT) == "table" and BISDICT[text] then
+        BISDICT[text] = nil
+        return true
+    end
+    return false
+end
+
+function BIS_DictCount()
+    local n = 0
+    if type(BISDICT) == "table" then
+        for _ in pairs(BISDICT) do n = n + 1 end
+    end
+    return n
+end
+
+function BIS_SharedCount()
+    local n = 0
+    if type(BIS_SHARED_DICT) == "table" then
+        for _ in pairs(BIS_SHARED_DICT) do n = n + 1 end
+    end
+    return n
+end
+
+-- Replace the translation of recent line n with the user's own text (stored in the user dictionary)
+function BIS_FixRecent(n, english)
+    local r = recent[n]
+    if not r or not english or english == "" then return false end
+    BIS_DictSet(r[1], english)
+    r[2] = english
+    Trace("Dictionary fix saved for line", n)
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -155,6 +218,7 @@ local pruneFrame = CreateFrame("Frame")
 pruneFrame:RegisterEvent("PLAYER_LOGIN")
 pruneFrame:SetScript("OnEvent", function()
     if type(BISCACHE) ~= "table" then BISCACHE = {} end
+    if type(BISDICT) ~= "table" then BISDICT = {} end
     BIS_CachePrune()
     this:UnregisterEvent("PLAYER_LOGIN")
 end)
@@ -171,11 +235,13 @@ function BIS_CacheStats()
         misses = cacheMisses,
         hitRate = (cacheHits + cacheMisses > 0) and
                   (cacheHits / (cacheHits + cacheMisses) * 100) or 0,
-        pruned = lastPruned
+        pruned = lastPruned,
+        dictEntries = BIS_DictCount(),
+        sharedEntries = BIS_SharedCount()
     }
 end
 
--- Clear the cache
+-- Clear the cache (the user dictionary is kept)
 function BIS_CacheClear()
     BISCACHE = {}
     cacheHits = 0
@@ -188,7 +254,7 @@ function BIS_CacheResetStats()
     cacheMisses = 0
 end
 
--- Return the recent translated lines buffer (for /bis recent)
+-- Return the recent translated lines buffer (for /bis recent and /bis fix)
 function BIS_RecentList()
     return recent
 end

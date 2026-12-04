@@ -1,5 +1,5 @@
-// translator_core.cpp - Translation provider for BIStranslator
-// OpenAI-compatible HTTP translation API only.
+// translator_core.cpp - Translation providers for WoWTranslate 2.0
+// Calls local user-configured HTTPS translation providers directly.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -22,6 +22,9 @@
 #pragma warning(push, 0)
 #endif
 #include "json.hpp"
+#include "gtx_parser.h"
+#include "sha256.h"
+#include "volc_mt.h"
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -61,7 +64,7 @@ void ReplaceAll(string& value, const string& from, const string& to) {
 string JsonTemplateEscape(const string& value) {
     // error_handler_t::replace: chat text can contain invalid UTF-8 (the server
     // truncates at 255 bytes mid-character; WoW's language system garbles
-    // unknown-language text). A bare dump() THROWS on it — on the worker
+    // unknown-language text). A bare dump() THROWS on it - on the worker
     // thread that killed the process.
     string dumped = json(value).dump(-1, ' ', false, json::error_handler_t::replace);
     if (dumped.length() >= 2 && dumped.front() == '"' && dumped.back() == '"') {
@@ -124,7 +127,11 @@ string MaskUrl(const string& url) {
 
 string ProviderName(TranslationProvider provider) {
     switch (provider) {
+        case TranslationProvider::GOOGLE: return "google";
         case TranslationProvider::OPENAI_COMPATIBLE: return "openai";
+        case TranslationProvider::CUSTOM_HTTP: return "custom";
+        case TranslationProvider::GOOGLE_FREE: return "google_free";
+        case TranslationProvider::VOLC_MT: return "volc";
         default: return "unknown";
     }
 }
@@ -252,11 +259,17 @@ char g_error_buffer[256] = {0};
 TranslationClient::TranslationClient()
     : hSession(nullptr),
       initialized(false),
-      provider(TranslationProvider::OPENAI_COMPATIBLE),
-      openaiEndpoint("http://localhost:11434/v1/chat/completions"),
-      openaiApiKey("test"),
-      openaiModel("translategemma"),
+      provider(TranslationProvider::GOOGLE),
+      openaiEndpoint("https://api.openai.com/v1/chat/completions"),
+      openaiModel("gpt-4.1-mini"),
       openaiTemperature(0.0),
+      customAuthHeader("Authorization"),
+      customAuthScheme("Bearer"),
+      customResponsePath("translation"),
+      volcRegion("cn-north-1"),
+      volcService("translate"),
+      volcHost("translate.volcengineapi.com"),
+      volcCodePage("utf-8"),
       lastHttpStatus(0),
       running(false) {
 }
@@ -273,7 +286,7 @@ bool TranslationClient::StartRuntime() {
     LOG_INFO("Initializing translation runtime for provider: " + GetProviderName());
     LOG_INFO("Endpoint: " + GetProviderEndpoint());
 
-    hSession = WinHttpOpen(L"BIS/2.0",
+    hSession = WinHttpOpen(L"WoWTranslate/2.0",
                            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                            WINHTTP_NO_PROXY_NAME,
                            WINHTTP_NO_PROXY_BYPASS,
@@ -297,18 +310,51 @@ bool TranslationClient::StartRuntime() {
     return true;
 }
 
+bool TranslationClient::ConfigureGoogle(const string& apiKey) {
+    Cleanup();
+
+    {
+        lock_guard<mutex> lock(configMutex);
+        provider = TranslationProvider::GOOGLE;
+        googleApiKey = apiKey;
+        lastHttpStatus = 0;
+    }
+
+    if (apiKey.empty()) {
+        SetLastError("Google API key is not configured");
+        LOG_WARNING("Google provider selected without an API key");
+        return false;
+    }
+
+    LOG_INFO("Configuring Google provider with key: " + MaskSecret(apiKey));
+    return StartRuntime();
+}
+
+bool TranslationClient::ConfigureGoogleFree() {
+    Cleanup();
+
+    {
+        lock_guard<mutex> lock(configMutex);
+        provider = TranslationProvider::GOOGLE_FREE;
+        lastHttpStatus = 0;
+    }
+
+    LOG_INFO("Configuring Google Free provider (no API key)");
+    return StartRuntime();
+}
+
 bool TranslationClient::ConfigureOpenAICompatible(const string& endpoint,
                                                   const string& apiKey,
                                                   const string& model,
                                                   double temperature) {
     string resolvedEndpoint = endpoint.empty()
-        ? "http://localhost:11434/v1/chat/completions"
+        ? "https://api.openai.com/v1/chat/completions"
         : endpoint;
-    string resolvedModel = model.empty() ? "translategemma" : model;
+    string resolvedModel = model.empty() ? "gpt-4.1-mini" : model;
 
     ParsedUrl parsed = ParseUrl(resolvedEndpoint);
     if (!parsed.valid) {
-        SetLastError("OpenAI-compatible endpoint must be a valid HTTP or HTTPS URL");
+        SetLastError("OpenAI-compatible endpoint must be a valid URL");
         return false;
     }
 
@@ -335,6 +381,86 @@ bool TranslationClient::ConfigureOpenAICompatible(const string& endpoint,
     return StartRuntime();
 }
 
+bool TranslationClient::ConfigureCustomHttp(const string& endpoint,
+                                            const string& apiKey,
+                                            const string& authHeader,
+                                            const string& authScheme,
+                                            const string& requestTemplate,
+                                            const string& responsePath) {
+    ParsedUrl parsed = ParseUrl(endpoint);
+    if (!parsed.valid) {
+        SetLastError("Custom endpoint must be a valid URL");
+        return false;
+    }
+
+    Cleanup();
+
+    {
+        lock_guard<mutex> lock(configMutex);
+        provider = TranslationProvider::CUSTOM_HTTP;
+        customEndpoint = endpoint;
+        customApiKey = apiKey;
+        customAuthHeader = authHeader.empty() ? "Authorization" : authHeader;
+        customAuthScheme = authScheme;
+        customRequestTemplate = requestTemplate.empty()
+            ? "{\"text\":\"{text}\",\"source\":\"{source}\",\"target\":\"{target}\"}"
+            : requestTemplate;
+        customResponsePath = responsePath.empty() ? "translation" : responsePath;
+        lastHttpStatus = 0;
+    }
+
+    LOG_INFO("Configuring custom HTTP provider: " + MaskUrl(endpoint));
+    return StartRuntime();
+}
+
+bool TranslationClient::ConfigureVolcMt(const string& ak,
+                                        const string& sk,
+                                        const string& region,
+                                        const string& codePage) {
+    string akValue = TrimCopy(ak);
+    string skValue = TrimCopy(sk);
+    string regionValue = TrimCopy(region);
+    if (regionValue.empty()) {
+        regionValue = "cn-north-1";
+    }
+    string codePageValue = TrimCopy(codePage);
+    if (codePageValue.empty()) {
+        codePageValue = "utf-8";
+    }
+
+    Cleanup();
+
+    {
+        lock_guard<mutex> lock(configMutex);
+        provider = TranslationProvider::VOLC_MT;
+        volcAk = akValue;
+        volcSk = skValue;
+        volcRegion = regionValue;
+        volcService = "translate";
+        volcHost = "translate.volcengineapi.com";
+        volcCodePage = codePageValue;
+        lastHttpStatus = 0;
+    }
+
+    if (akValue.empty() || skValue.empty()) {
+        SetLastError("Volcengine AccessKey and SecretKey are required");
+        LOG_WARNING("Volcengine MT provider selected without AK/SK");
+        return false;
+    }
+
+    // Signing is HMAC-SHA256. A broken hash would turn every request into a
+    // silent signature failure, so it is verified once here instead.
+    if (!wtcrypto::RunSha256SelfTest()) {
+        SetLastError("SHA-256 self-test failed; Volcengine request signing unavailable");
+        LOG_ERROR("SHA-256 self-test failed");
+        return false;
+    }
+
+    LOG_INFO("Configuring Volcengine MT provider: region=" + regionValue +
+             ", AK=" + MaskSecret(akValue) + ", codepage=" + codePageValue);
+    return StartRuntime();
+}
+
 bool TranslationClient::LoadConfigFromIni() {
     string dllPath = GetDllPath();
     if (dllPath.empty()) {
@@ -343,11 +469,11 @@ bool TranslationClient::LoadConfigFromIni() {
 
     size_t slash = dllPath.find_last_of("\\/");
     string dllDir = slash == string::npos ? "." : dllPath.substr(0, slash);
-    string iniPath = dllDir + "/BIS.ini";
+    string iniPath = dllDir + "\\BIStranslate.ini";
 
     ifstream iniFile(iniPath);
     if (!iniFile.is_open()) {
-        LOG_INFO("No BIS.ini found next to DLL");
+        LOG_INFO("No BIStranslate.ini found next to DLL");
         return false;
     }
 
@@ -376,31 +502,61 @@ bool TranslationClient::LoadConfigFromIni() {
         ini[section][key] = value;
     }
 
-    // Only openai-compatible provider is supported
-    string type = ToLowerCopy(IniValue(ini, "provider", "type", "openai"));
-    LOG_INFO("Loading provider configuration from BIS.ini: " + type);
+    string type = ToLowerCopy(IniValue(ini, "provider", "type", "google"));
+    LOG_INFO("Loading provider configuration from WoWTranslate.ini: " + type);
 
-    if (type == "google" || type == "google_free" || type == "googlefree" || type == "free") {
-        LOG_WARNING("Provider '" + type + "' is no longer supported; falling back to openai-compatible");
+    if (type == "google") {
+        return ConfigureGoogle(IniValue(ini, "google", "api_key"));
+    }
+
+    if (type == "google_free" || type == "googlefree" || type == "free") {
+        return ConfigureGoogleFree();
+    }
+
+    if (type == "openai" || type == "openai_compatible") {
+        string tempText = IniValue(ini, "openai", "temperature", "0");
+        double temperature = 0.0;
+        try {
+            temperature = stod(tempText);
+        } catch (...) {
+            temperature = 0.0;
+        }
+
+        return ConfigureOpenAICompatible(
+            IniValue(ini, "openai", "endpoint", "https://api.openai.com/v1/chat/completions"),
+            IniValue(ini, "openai", "api_key"),
+            IniValue(ini, "openai", "model", "gpt-4.1-mini"),
+            temperature);
     }
 
     if (type == "custom") {
-        LOG_WARNING("Custom provider is no longer supported; falling back to openai-compatible");
+        return ConfigureCustomHttp(
+            IniValue(ini, "custom", "endpoint"),
+            IniValue(ini, "custom", "api_key"),
+            IniValue(ini, "custom", "auth_header", "Authorization"),
+            IniValue(ini, "custom", "auth_scheme", "Bearer"),
+            IniValue(ini, "custom", "request_template"),
+            IniValue(ini, "custom", "response_path", "translation"));
     }
 
-    string tempText = IniValue(ini, "openai", "temperature", "0");
-    double temperature = 0.0;
-    try {
-        temperature = stod(tempText);
-    } catch (...) {
-        temperature = 0.0;
+    if (type == "volc" || type == "volc_mt" || type == "volcengine" || type == "huoshan") {
+        string akValue = IniValue(ini, "volc", "ak");
+        if (akValue.empty()) akValue = IniValue(ini, "volc", "access_key");
+        if (akValue.empty()) akValue = IniValue(ini, "volc", "access_key_id");
+
+        string skValue = IniValue(ini, "volc", "sk");
+        if (skValue.empty()) skValue = IniValue(ini, "volc", "secret_key");
+        if (skValue.empty()) skValue = IniValue(ini, "volc", "secret_access_key");
+
+        return ConfigureVolcMt(
+            akValue,
+            skValue,
+            IniValue(ini, "volc", "region", "cn-north-1"),
+            IniValue(ini, "volc", "codepage", "utf-8"));
     }
 
-    return ConfigureOpenAICompatible(
-        IniValue(ini, "openai", "endpoint", "http://localhost:11434/v1/chat/completions"),
-        IniValue(ini, "openai", "api_key"),
-        IniValue(ini, "openai", "model", "translategemma"),
-        temperature);
+    SetLastError("unknown provider in WoWTranslate.ini: " + type);
+    return false;
 }
 
 void TranslationClient::Cleanup() {
@@ -434,23 +590,57 @@ void TranslationClient::Cleanup() {
 
 string TranslationClient::GetProviderName() const {
     lock_guard<mutex> lock(configMutex);
-    return "OpenAI-compatible";
+    return ProviderName(provider);
 }
 
 string TranslationClient::GetProviderEndpoint() const {
     lock_guard<mutex> lock(configMutex);
-    return MaskUrl(openaiEndpoint);
+    if (provider == TranslationProvider::GOOGLE) {
+        return "https://translation.googleapis.com/language/translate/v2";
+    }
+    if (provider == TranslationProvider::GOOGLE_FREE) {
+        return "https://translate.googleapis.com/translate_a/single (free, no key)";
+    }
+    if (provider == TranslationProvider::OPENAI_COMPATIBLE) {
+        return MaskUrl(openaiEndpoint);
+    }
+    if (provider == TranslationProvider::VOLC_MT) {
+        return "https://" + volcHost + " (Volcengine MT, " + volcRegion + ")";
+    }
+    return MaskUrl(customEndpoint);
 }
 
 string TranslationClient::GetProviderStatusJson() const {
     lock_guard<mutex> lock(configMutex);
 
-    string endpoint = MaskUrl(openaiEndpoint);
+    string endpoint;
+    if (provider == TranslationProvider::GOOGLE) {
+        endpoint = "https://translation.googleapis.com/language/translate/v2";
+    } else if (provider == TranslationProvider::GOOGLE_FREE) {
+        endpoint = "https://translate.googleapis.com/translate_a/single (free, no key)";
+    } else if (provider == TranslationProvider::OPENAI_COMPATIBLE) {
+        endpoint = MaskUrl(openaiEndpoint);
+    } else if (provider == TranslationProvider::VOLC_MT) {
+        endpoint = "https://" + volcHost + "?Action=TranslateText&Version=2020-06-01";
+    } else {
+        endpoint = MaskUrl(customEndpoint);
+    }
 
-    bool configured = !openaiEndpoint.empty() && !openaiApiKey.empty() && !openaiModel.empty();
+    bool configured = false;
+    if (provider == TranslationProvider::GOOGLE) {
+        configured = !googleApiKey.empty();
+    } else if (provider == TranslationProvider::GOOGLE_FREE) {
+        configured = true;  // no key needed
+    } else if (provider == TranslationProvider::OPENAI_COMPATIBLE) {
+        configured = !openaiEndpoint.empty() && !openaiApiKey.empty() && !openaiModel.empty();
+    } else if (provider == TranslationProvider::VOLC_MT) {
+        configured = !volcAk.empty() && !volcSk.empty();
+    } else {
+        configured = !customEndpoint.empty() && !customRequestTemplate.empty() && !customResponsePath.empty();
+    }
 
     json status;
-    status["provider"] = "openai";
+    status["provider"] = ProviderName(provider);
     status["configured"] = configured;
     status["ready"] = initialized;
     status["endpoint"] = endpoint;
@@ -532,18 +722,18 @@ TranslationClient::ParsedUrl TranslationClient::ParseUrl(const string& url) cons
             parsed.port = atoi(portText.c_str());
         } else {
             parsed.host = hostPort;
-            parsed.port = (parsed.scheme == "http") ? 80 : 443;
+            parsed.port = 443;
         }
     } else {
         parsed.host = hostPort;
-        parsed.port = (parsed.scheme == "http") ? 80 : 443;
+        parsed.port = 443;
     }
 
     parsed.valid = !parsed.host.empty() && parsed.port > 0;
     return parsed;
 }
 
-string TranslationClient::HttpsJsonRequest(const ParsedUrl& url,
+string TranslationClient::JsonRequest(const ParsedUrl& url,
                                            const string& postData,
                                            const vector<pair<string, string>>& headers,
                                            DWORD& statusCode,
@@ -568,14 +758,13 @@ string TranslationClient::HttpsJsonRequest(const ParsedUrl& url,
     }
 
     wstring wPath = ToWide(url.pathAndQuery);
-    DWORD flags = (url.scheme == "http") ? 0 : WINHTTP_FLAG_SECURE;
     HINTERNET hRequest = WinHttpOpenRequest(hConnect,
                                             useGet ? L"GET" : L"POST",
                                             wPath.c_str(),
                                             nullptr,
                                             WINHTTP_NO_REFERER,
                                             WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                            flags);
+                                            0);
 
     if (!hRequest) {
         DWORD err = ::GetLastError();
@@ -598,7 +787,7 @@ string TranslationClient::HttpsJsonRequest(const ParsedUrl& url,
         LOG_WARNING("WinHttpAddRequestHeaders failed");
     }
 
-    LOG_DEBUG(string(useGet ? "GET" : "POST") + " https://" + url.host + ":" + to_string(url.port) + MaskUrl(url.pathAndQuery));
+    LOG_DEBUG(string(useGet ? "GET" : "POST") + " " + (url.scheme == "http" ? "http://" : "https://") + url.host + ":" + to_string(url.port) + MaskUrl(url.pathAndQuery));
 
     BOOL sent = WinHttpSendRequest(hRequest,
                                    WINHTTP_NO_ADDITIONAL_HEADERS,
@@ -663,6 +852,110 @@ void TranslationClient::CleanExpiredCache() {
     }
 }
 
+TranslationResult TranslationClient::TranslateWithGoogle(const string& text,
+                                                         string& result,
+                                                         const string& sourceLang,
+                                                         const string& targetLang) {
+    string key;
+    {
+        lock_guard<mutex> lock(configMutex);
+        key = googleApiKey;
+    }
+
+    if (key.empty()) {
+        result = "Google API key is not configured";
+        SetLastError(result);
+        return TranslationResult::INVALID_PARAMS;
+    }
+
+    ParsedUrl url = ParseUrl("https://translation.googleapis.com/language/translate/v2?key=" + UrlEncode(key));
+
+    json body;
+    body["q"] = text;
+    if (!sourceLang.empty() && sourceLang != "auto") {
+        body["source"] = sourceLang;
+    }
+    body["target"] = targetLang;
+    body["format"] = "text";
+
+    DWORD status = 0;
+    string response = JsonRequest(url, body.dump(-1, ' ', false, json::error_handler_t::replace), {}, status);
+    if (response.empty() && status == 0) {
+        result = GetLastError().empty() ? "network error" : GetLastError();
+        return TranslationResult::NETWORK_ERROR;
+    }
+
+    try {
+        json parsed = json::parse(response);
+        if (status >= 400 || parsed.contains("error")) {
+            result = JsonErrorMessage(parsed, status);
+            SetLastError(result);
+            LOG_ERROR("Google API error: " + result);
+            return TranslationResult::API_ERROR;
+        }
+
+        string translated;
+        if (!ExtractJsonPath(parsed, "data.translations[0].translatedText", translated)) {
+            result = "Google response did not include data.translations[0].translatedText";
+            SetLastError(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        result = BasicHtmlDecode(translated);
+        SetLastError("");
+        return TranslationResult::SUCCESS;
+    } catch (const exception& e) {
+        result = string("failed to parse Google response: ") + e.what();
+        SetLastError(result);
+        return TranslationResult::API_ERROR;
+    }
+}
+
+TranslationResult TranslationClient::TranslateWithGoogleFree(const string& text,
+                                                             string& result,
+                                                             const string& sourceLang,
+                                                             const string& targetLang) {
+    string sl = (sourceLang.empty() || sourceLang == "auto") ? "auto" : sourceLang;
+
+    ParsedUrl url = ParseUrl("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=" +
+                             UrlEncode(sl) + "&tl=" + UrlEncode(targetLang) + "&q=" + UrlEncode(text));
+
+    DWORD status = 0;
+    string response = JsonRequest(url, "", {}, status, true /* GET */);
+
+    if (status == 429) {
+        result = "rate limited by the free Google endpoint; wait a moment or switch to a keyed provider (/wt provider google)";
+        SetLastError(result);
+        LOG_WARNING("Google Free endpoint returned HTTP 429");
+        return TranslationResult::API_ERROR;
+    }
+
+    if (response.empty()) {
+        result = GetLastError().empty() ? "network error" : GetLastError();
+        return TranslationResult::NETWORK_ERROR;
+    }
+
+    if (status >= 400) {
+        result = "free endpoint HTTP " + to_string(status);
+        SetLastError(result);
+        LOG_ERROR("Google Free endpoint error: " + result);
+        return TranslationResult::API_ERROR;
+    }
+
+    string translated;
+    string parseError;
+    if (!ParseGtxResponse(response, translated, parseError)) {
+        result = parseError;
+        SetLastError(result);
+        LOG_ERROR("Google Free parse failure: " + parseError);
+        return TranslationResult::API_ERROR;
+    }
+
+    result = BasicHtmlDecode(translated);
+    SetLastError("");
+    return TranslationResult::SUCCESS;
+}
+
 TranslationResult TranslationClient::TranslateWithOpenAI(const string& text,
                                                          string& result,
                                                          const string& sourceLang,
@@ -688,7 +981,7 @@ TranslationResult TranslationClient::TranslateWithOpenAI(const string& text,
 
     ParsedUrl url = ParseUrl(endpoint);
     if (!url.valid) {
-        result = "OpenAI-compatible endpoint must be a valid HTTP or HTTPS URL";
+        result = "OpenAI-compatible endpoint must be a valid HTTPS URL";
         SetLastError(result);
         return TranslationResult::INVALID_PARAMS;
     }
@@ -703,7 +996,7 @@ TranslationResult TranslationClient::TranslateWithOpenAI(const string& text,
         },
         {
             {"role", "user"},
-            {"content", "Target language: " + targetLang + "\nText:\n" + text}
+            {"content", "Source language: " + sourceLang + "\nTarget language: " + targetLang + "\nText:\n" + text}
         }
     });
 
@@ -711,7 +1004,7 @@ TranslationResult TranslationClient::TranslateWithOpenAI(const string& text,
     headers.push_back({"Authorization", "Bearer " + apiKey});
 
     DWORD status = 0;
-    string response = HttpsJsonRequest(url, body.dump(-1, ' ', false, json::error_handler_t::replace), headers, status);
+    string response = JsonRequest(url, body.dump(-1, ' ', false, json::error_handler_t::replace), headers, status);
     if (response.empty() && status == 0) {
         result = GetLastError().empty() ? "network error" : GetLastError();
         return TranslationResult::NETWORK_ERROR;
@@ -742,6 +1035,248 @@ TranslationResult TranslationClient::TranslateWithOpenAI(const string& text,
     }
 }
 
+TranslationResult TranslationClient::TranslateWithCustom(const string& text,
+                                                         string& result,
+                                                         const string& sourceLang,
+                                                         const string& targetLang) {
+    string endpoint;
+    string apiKey;
+    string authHeader;
+    string authScheme;
+    string requestTemplate;
+    string responsePath;
+
+    {
+        lock_guard<mutex> lock(configMutex);
+        endpoint = customEndpoint;
+        apiKey = customApiKey;
+        authHeader = customAuthHeader;
+        authScheme = customAuthScheme;
+        requestTemplate = customRequestTemplate;
+        responsePath = customResponsePath;
+    }
+
+    ParsedUrl url = ParseUrl(endpoint);
+    if (!url.valid) {
+        result = "Custom endpoint must be a valid HTTPS URL";
+        SetLastError(result);
+        return TranslationResult::INVALID_PARAMS;
+    }
+
+    string body = requestTemplate.empty()
+        ? "{\"text\":\"{text}\",\"source\":\"{source}\",\"target\":\"{target}\"}"
+        : requestTemplate;
+    ReplaceAll(body, "{text}", JsonTemplateEscape(text));
+    ReplaceAll(body, "{source}", JsonTemplateEscape(sourceLang));
+    ReplaceAll(body, "{target}", JsonTemplateEscape(targetLang));
+
+    vector<pair<string, string>> headers;
+    if (!apiKey.empty() && !authHeader.empty()) {
+        string headerValue;
+        if (authScheme.empty() || ToLowerCopy(authScheme) == "none") {
+            headerValue = apiKey;
+        } else {
+            headerValue = authScheme + " " + apiKey;
+        }
+        headers.push_back({authHeader, headerValue});
+    }
+
+    DWORD status = 0;
+    string response = JsonRequest(url, body, headers, status);
+    if (response.empty() && status == 0) {
+        result = GetLastError().empty() ? "network error" : GetLastError();
+        return TranslationResult::NETWORK_ERROR;
+    }
+
+    try {
+        json parsed = json::parse(response);
+        if (status >= 400 || parsed.contains("error")) {
+            result = JsonErrorMessage(parsed, status);
+            SetLastError(result);
+            LOG_ERROR("Custom provider error: " + result);
+            return TranslationResult::API_ERROR;
+        }
+
+        if (!ExtractJsonPath(parsed, responsePath, result)) {
+            result = "Custom response did not include path: " + responsePath;
+            SetLastError(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        result = TrimCopy(result);
+        SetLastError("");
+        return TranslationResult::SUCCESS;
+    } catch (const exception& e) {
+        result = string("failed to parse custom response: ") + e.what();
+        SetLastError(result);
+        return TranslationResult::API_ERROR;
+    }
+}
+
+TranslationResult TranslationClient::TranslateWithVolcMt(const string& text,
+                                                         string& result,
+                                                         const string& sourceLang,
+                                                         const string& targetLang) {
+    string ak;
+    string sk;
+    string region;
+    string service;
+    string host;
+    string codePage;
+
+    {
+        lock_guard<mutex> lock(configMutex);
+        ak = volcAk;
+        sk = volcSk;
+        region = volcRegion;
+        service = volcService;
+        host = volcHost;
+        codePage = volcCodePage;
+    }
+
+    if (ak.empty() || sk.empty()) {
+        result = "Volcengine AccessKey/SecretKey is not configured";
+        SetLastError(result);
+        return TranslationResult::INVALID_PARAMS;
+    }
+
+    // TargetLanguage is mandatory for this API; "auto" is only valid for the
+    // source language, so reject it here rather than let the API do so.
+    string targetCode = wtvolc::MapLanguageCode(targetLang);
+    if (wtvolc::IsAutoLanguage(targetCode)) {
+        result = "Volcengine MT requires an explicit target language, got: " + targetLang;
+        SetLastError(result);
+        return TranslationResult::INVALID_PARAMS;
+    }
+
+    string sourceCode = wtvolc::MapLanguageCode(sourceLang);
+    bool autoSource = wtvolc::IsAutoLanguage(sourceCode);
+
+    // 1.12 chat text can arrive in the client's code page (CP1251 on a RU
+    // client); the API only accepts UTF-8.
+    string utf8Text = wtvolc::FromCodePageToUtf8(text, codePage);
+    if (utf8Text.empty()) {
+        result = "text could not be converted to UTF-8";
+        SetLastError(result);
+        return TranslationResult::INVALID_PARAMS;
+    }
+
+    // API limits: TextList <= 16 items and <= 5000 characters per request.
+    const size_t kMaxTotalChars = 5000;
+    const size_t kMaxItems = 16;
+    vector<string> chunks = wtvolc::SplitForApi(utf8Text, kMaxTotalChars);
+    if (chunks.empty() || chunks.size() > kMaxItems) {
+        result = "text exceeds the Volcengine MT request limit";
+        SetLastError(result);
+        return TranslationResult::INVALID_PARAMS;
+    }
+
+    const string canonicalQuery = "Action=TranslateText&Version=2020-06-01";
+    string combined;
+
+    for (size_t chunkIndex = 0; chunkIndex < chunks.size(); ++chunkIndex) {
+        json body;
+        body["TargetLanguage"] = targetCode;
+        if (!autoSource) {
+            body["SourceLanguage"] = sourceCode;
+        }
+        body["TextList"] = json::array({ chunks[chunkIndex] });
+
+        string payload = body.dump(-1, ' ', false, json::error_handler_t::replace);
+        string bodyHash = wtcrypto::Sha256Hex(payload);
+        string xDate = wtvolc::UtcTimestampNow();
+
+        // The signature covers content-type, host and the body hash, so the
+        // Content-Type that JsonRequest sends must stay application/json.
+        string auth = wtvolc::BuildAuthorization(ak, sk, region, service, host,
+                                                 canonicalQuery, xDate, bodyHash);
+        if (auth.empty()) {
+            result = "failed to build the Volcengine request signature";
+            SetLastError(result);
+            LOG_ERROR(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        vector<pair<string, string>> headers;
+        headers.push_back({"X-Content-Sha256", bodyHash});
+        headers.push_back({"X-Date", xDate});
+        headers.push_back({"Authorization", auth});
+
+        ParsedUrl url = ParseUrl("https://" + host + "/" + "?" + canonicalQuery);
+        if (!url.valid) {
+            result = "invalid Volcengine endpoint: " + host;
+            SetLastError(result);
+            return TranslationResult::INVALID_PARAMS;
+        }
+
+        DWORD status = 0;
+        string response = JsonRequest(url, payload, headers, status);
+        if (response.empty() && status == 0) {
+            result = GetLastError().empty() ? "network error" : GetLastError();
+            return TranslationResult::NETWORK_ERROR;
+        }
+
+        json parsed;
+        try {
+            parsed = json::parse(response);
+        } catch (const exception& e) {
+            result = string("failed to parse Volcengine response: ") + e.what() +
+                     " (HTTP " + to_string(status) + ")";
+            SetLastError(result);
+            LOG_ERROR(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        // Errors are reported in ResponseMetadata.Error, normally with HTTP 200,
+        // so the status code alone does not tell us whether this succeeded.
+        bool hasVolcError = false;
+        if (parsed.contains("ResponseMetadata") && parsed["ResponseMetadata"].is_object()) {
+            const json& meta = parsed["ResponseMetadata"];
+            hasVolcError = meta.contains("Error") && !meta["Error"].is_null();
+        }
+
+        if (hasVolcError) {
+            string errCode;
+            string errMessage;
+            if (!ExtractJsonPath(parsed, "ResponseMetadata.Error.Code", errCode)) {
+                errCode = "unknown";
+            }
+            ExtractJsonPath(parsed, "ResponseMetadata.Error.Message", errMessage);
+
+            result = "Volcengine MT error " + errCode + ": " +
+                     (errMessage.empty() ? "no message" : errMessage) +
+                     " (HTTP " + to_string(status) + ")";
+            SetLastError(result);
+            LOG_ERROR(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        if (status >= 400) {
+            result = "Volcengine MT HTTP " + to_string(status);
+            SetLastError(result);
+            LOG_ERROR(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        string translated;
+        if (!ExtractJsonPath(parsed, "TranslationList[0].Translation", translated)) {
+            result = "Volcengine response did not include TranslationList[0].Translation (HTTP " +
+                     to_string(status) + ")";
+            SetLastError(result);
+            LOG_ERROR(result);
+            return TranslationResult::API_ERROR;
+        }
+
+        combined += translated;
+    }
+
+    // Convert back to the client's code page so the text renders correctly in
+    // a 1.12 chat frame; a no-op when the code page is UTF-8.
+    result = wtvolc::FromUtf8ToCodePage(combined, codePage);
+    SetLastError("");
+    return TranslationResult::SUCCESS;
+}
+
 TranslationResult TranslationClient::TranslateText(const string& text,
                                                    string& result,
                                                    const string& sourceLang,
@@ -759,8 +1294,14 @@ TranslationResult TranslationClient::TranslateText(const string& text,
         return TranslationResult::INVALID_PARAMS;
     }
 
-    // Cache key — source is always "auto", so only target + text matter
-    string cacheKey = "auto->" + targetLang + ":" + text;
+    TranslationProvider activeProvider;
+    {
+        lock_guard<mutex> lock(configMutex);
+        activeProvider = provider;
+    }
+
+    string cacheKey = to_string(static_cast<int>(activeProvider)) + ":" +
+                      sourceLang + "->" + targetLang + ":" + text;
     auto cacheIt = cache.find(cacheKey);
     if (cacheIt != cache.end() && (GetTickCount() - cacheIt->second.timestamp) < CACHE_EXPIRY_MS) {
         result = cacheIt->second.translation;
@@ -770,11 +1311,22 @@ TranslationResult TranslationClient::TranslateText(const string& text,
 
     CleanExpiredCache();
 
-    TranslationResult tr = TranslateWithOpenAI(text, result, sourceLang, targetLang);
+    TranslationResult tr = TranslationResult::API_ERROR;
+    if (activeProvider == TranslationProvider::GOOGLE) {
+        tr = TranslateWithGoogle(text, result, sourceLang, targetLang);
+    } else if (activeProvider == TranslationProvider::GOOGLE_FREE) {
+        tr = TranslateWithGoogleFree(text, result, sourceLang, targetLang);
+    } else if (activeProvider == TranslationProvider::OPENAI_COMPATIBLE) {
+        tr = TranslateWithOpenAI(text, result, sourceLang, targetLang);
+    } else if (activeProvider == TranslationProvider::VOLC_MT) {
+        tr = TranslateWithVolcMt(text, result, sourceLang, targetLang);
+    } else {
+        tr = TranslateWithCustom(text, result, sourceLang, targetLang);
+    }
 
     if (tr == TranslationResult::SUCCESS) {
         cache[cacheKey] = CacheEntry(result);
-        LOG_DEBUG("Translation successful using OpenAI-compatible provider");
+        LOG_DEBUG("Translation successful using provider: " + ProviderName(activeProvider));
     }
 
     return tr;

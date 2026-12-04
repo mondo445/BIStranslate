@@ -408,24 +408,82 @@ local function CreateSectionLabel(parent, text, xPos, yPos, labelKey)
     return lbl
 end
 
+-- Provider selector: "Provider:  <  OpenAI-Compatible  >"
+-- Cycles through BIS_API.GetProviderList(); the visible fields below switch with it.
+local function CreateProviderSelector(parent, xPos, yPos)
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:SetPoint("TOPLEFT", parent, "TOPLEFT", xPos, yPos)
+    frame:SetWidth(430)
+    frame:SetHeight(26)
+
+    local lbl = frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    lbl:SetPoint("LEFT", 0, 0)
+    lbl:SetWidth(80)
+    lbl:SetJustifyH("LEFT")
+    lbl:SetText(BISTL("Provider:"))
+    RegisterLabel(lbl, "Provider:")
+
+    local leftBtn = CreateFrame("Button", nil, frame)
+    leftBtn:SetPoint("LEFT", lbl, "RIGHT", 4, 0)
+    leftBtn:SetWidth(22)
+    leftBtn:SetHeight(22)
+    leftBtn:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-PrevPage-Up")
+    leftBtn:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-PrevPage-Down")
+    leftBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+
+    local display = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    display:SetPoint("LEFT", leftBtn, "RIGHT", 6, 0)
+    display:SetWidth(170)
+    display:SetJustifyH("CENTER")
+    display:SetText(BIS_API.GetProviderLabel())
+
+    local rightBtn = CreateFrame("Button", nil, frame)
+    rightBtn:SetPoint("LEFT", display, "RIGHT", 6, 0)
+    rightBtn:SetWidth(22)
+    rightBtn:SetHeight(22)
+    rightBtn:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up")
+    rightBtn:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Down")
+    rightBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+
+    local function Cycle(delta)
+        local list = BIS_API.GetProviderList()
+        local cur = BISTempConfig.provider or BIS_API.GetProvider()
+        local idx = 1
+        for i = 1, table.getn(list) do
+            if list[i] == cur then idx = i end
+        end
+        idx = idx + delta
+        if idx < 1 then idx = table.getn(list) end
+        if idx > table.getn(list) then idx = 1 end
+        BISTempConfig.provider = list[idx]
+        display:SetText(BIS_API.GetProviderLabel(list[idx]))
+        if configFrame.RefreshProviderFields then
+            configFrame.RefreshProviderFields()
+        end
+    end
+
+    leftBtn:SetScript("OnClick", function() Cycle(-1) end)
+    rightBtn:SetScript("OnClick", function() Cycle(1) end)
+
+    frame.display = display
+    return frame
+end
+
 -- ============================================================================
--- TAB 1: Provider (OpenAI-compatible only)
+-- TAB 1: Provider (OpenAI-compatible or Volcengine MT)
 -- ============================================================================
 local p1 = tabPanels[1]
 
--- Title label for the provider section
-local providerTitle = p1:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-providerTitle:SetPoint("TOP", configFrame, "TOP", 0, -75)
-providerTitle:SetWidth(430)
-providerTitle:SetText(BISTL("OpenAI-Compatible Endpoint"))
-RegisterLabel(providerTitle, "OpenAI-Compatible Endpoint")
+-- Provider selector: "< OpenAI-Compatible >" — cycles between the two providers.
+configFrame.elements.providerSelector = CreateProviderSelector(p1, 0, -12)
 
-configFrame.elements.providerField1 = CreateEditRow(p1, BISTL("Key:"), 0, -26, 90, 300, "Key:")
-configFrame.elements.providerField2 = CreateEditRow(p1, BISTL("Endpoint:"), 0, -54, 90, 300, "Endpoint:")
-configFrame.elements.providerField3 = CreateEditRow(p1, BISTL("Model:"), 0, -82, 90, 300, "Model:")
+configFrame.elements.providerField1 = CreateEditRow(p1, BISTL("Key:"), 0, -46, 100, 290, "Key:")
+configFrame.elements.providerField2 = CreateEditRow(p1, BISTL("Endpoint:"), 0, -74, 100, 290, "Endpoint:")
+configFrame.elements.providerField3 = CreateEditRow(p1, BISTL("Model:"), 0, -102, 100, 290, "Model:")
+configFrame.elements.providerField4 = CreateEditRow(p1, BISTL("Code Page:"), 0, -130, 100, 290, "Code Page:")
 
 local providerStatus = p1:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-providerStatus:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -110)
+providerStatus:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -140)
 providerStatus:SetWidth(430)
 providerStatus:SetJustifyH("LEFT")
 providerStatus:SetText(BISTL("Provider status: unknown"))
@@ -433,16 +491,15 @@ RegisterLabel(providerStatus, "Provider status: ")
 configFrame.elements.providerStatus = providerStatus
 
 local providerNote = p1:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-providerNote:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -130)
+providerNote:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -156)
 providerNote:SetWidth(430)
 providerNote:SetJustifyH("LEFT")
 providerNote:SetTextColor(0.8, 0.8, 0.8)
--- Ollama tip removed — users configure their own endpoint
 providerNote:SetText("")
 configFrame.elements.providerNote = providerNote
 
 local applyProviderBtn = CreateFrame("Button", nil, p1, "UIPanelButtonTemplate")
-applyProviderBtn:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -134)
+applyProviderBtn:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -164)
 applyProviderBtn:SetWidth(70)
 applyProviderBtn:SetHeight(24)
 applyProviderBtn:SetText(BISTL("Apply"))
@@ -454,30 +511,32 @@ sep:SetWidth(400)
 sep:SetHeight(2)
 sep:SetPoint("LEFT", 10, 0)
 sep:SetPoint("RIGHT", -10, 0)
-sep:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -162)
+sep:SetPoint("TOPLEFT", p1, "TOPLEFT", 0, -192)
 local sepTex = sep:CreateTexture()
 sepTex:SetAllPoints(sep)
 sepTex:SetTexture("Interface/Tooltips/UI-Tooltip-Border")
 sepTex:SetVertexColor(0.8, 0.6, 0, 0.6)
 
 -- Language selectors (moved into provider panel below separator)
-configFrame.elements.inTo = CreateLangSelector(p1, BISTL("Show incoming in:"), 0, -182, "incomingToLang", "Show incoming in:")
-configFrame.elements.outTo = CreateLangSelector(p1, BISTL("Translate outgoing to:"), 230, -182, "outgoingToLang", "Translate outgoing to:")
+configFrame.elements.inTo = CreateLangSelector(p1, BISTL("Show incoming in:"), 0, -204, "incomingToLang", "Show incoming in:")
+configFrame.elements.outTo = CreateLangSelector(p1, BISTL("Translate outgoing to:"), 230, -204, "outgoingToLang", "Translate outgoing to:")
 
--- Enable translation (incoming) checkbox in provider panel
-configFrame.elements.enableTranslation = CreateCheckbox(p1, BISTL("Enable Translation (incoming)"), 0, -232, "enabled", nil, 320, "Enable Translation (incoming)")
+-- Feature toggles — two columns to keep the tab within the frame height
+configFrame.elements.enableTranslation = CreateCheckbox(p1, BISTL("Enable Translation (incoming)"), 0, -256, "enabled", nil, 210, "Enable Translation (incoming)")
 
--- Enable translation (outgoing) checkbox in provider panel
-configFrame.elements.enableOutgoingTranslation = CreateCheckbox(p1, BISTL("Enable Translation (Outgoing)"), 0, -256, "outgoingEnabled", nil, 320, "Enable Translation (Outgoing)")
+configFrame.elements.enableOutgoingTranslation = CreateCheckbox(p1, BISTL("Enable Translation (Outgoing)"), 230, -256, "outgoingEnabled", nil, 210, "Enable Translation (Outgoing)")
 
--- Glossary toggle checkbox
-configFrame.elements.enableGlossary = CreateCheckbox(p1, BISTL("Enable Glossary (Chinese/English)"), 0, -280, "glossaryEnabled", nil, 320, "Enable Glossary (Chinese/English)")
+configFrame.elements.enableGlossary = CreateCheckbox(p1, BISTL("Enable Glossary (Zh/En)"), 0, -280, "glossaryEnabled", nil, 210, "Enable Glossary (Zh/En)")
 
--- Split long messages checkbox
-configFrame.elements.splitLong = CreateCheckbox(p1, BISTL("Split Long Messages"), 0, -304, "splitLongEnabled", nil, 320, "Split Long Messages")
+configFrame.elements.splitLong = CreateCheckbox(p1, BISTL("Split Long Messages"), 230, -280, "splitLongEnabled", nil, 210, "Split Long Messages")
 
--- Enable bi-lingual split checkbox
-configFrame.elements.bilingualSplit = CreateCheckbox(p1, BISTL("Enable Bilingual Output"), 0, -328, "bilingualSplitEnabled", nil, 320, "Enable Bilingual Output")
+configFrame.elements.bilingualSplit = CreateCheckbox(p1, BISTL("Enable Bilingual Output"), 0, -304, "bilingualSplitEnabled", nil, 210, "Enable Bilingual Output")
+
+configFrame.elements.pauseAFK = CreateCheckbox(p1, BISTL("Pause Translation While AFK"), 230, -304, "pauseWhenAFK", nil, 210, "Pause Translation While AFK")
+
+configFrame.elements.splitByChannel = CreateCheckbox(p1, BISTL("Split Bilingual Messages"), 0, -328, "splitBilingualByChannel", nil, 220, "Split Bilingual Messages")
+
+configFrame.elements.nameTooltips = CreateCheckbox(p1, BISTL("Player Name Tooltips"), 230, -328, "nameTooltips", nil, 210, "Player Name Tooltips")
 
 
 
@@ -636,7 +695,7 @@ configFrame.elements.alwaysShowOriginal = CreateCheckbox(p3, BISTL("Always Show 
 local minimapSliderFrame = CreateFrame("Frame", nil, configFrame)
 minimapSliderFrame:SetWidth(290)
 minimapSliderFrame:SetHeight(40)
-minimapSliderFrame:SetPoint("BOTTOM", configFrame, "BOTTOM", 0, 65)
+minimapSliderFrame:SetPoint("BOTTOM", configFrame, "BOTTOM", 0, 45)
 
 local minimapSliderLabel = minimapSliderFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
 minimapSliderLabel:SetPoint("CENTER", minimapSliderFrame, "TOP", 0, -1)
@@ -695,18 +754,36 @@ end)
 -- ============================================================================
 function configFrame.RefreshProviderFields()
     local e = configFrame.elements
+    local provider = BISTempConfig.provider or (BIS_API and BIS_API.GetProvider()) or "openai"
 
-    if e.providerField1 then
+    if e.providerSelector then
+        e.providerSelector.display:SetText((BIS_API and BIS_API.GetProviderLabel(provider)) or provider)
+    end
+
+    if e.providerField1 then e.providerField1:Show() end
+    if e.providerField2 then e.providerField2:Show() end
+    if e.providerField3 then e.providerField3:Show() end
+
+    if provider == "volc" then
+        e.providerField1.label:SetText(BISTL("AccessKey:"))
+        e.providerField1.edit:SetText(BISTempConfig.volcAccessKey or "")
+        e.providerField2.label:SetText(BISTL("SecretKey:"))
+        e.providerField2.edit:SetText(BISTempConfig.volcSecretKey or "")
+        e.providerField3.label:SetText(BISTL("Region:"))
+        e.providerField3.edit:SetText(BISTempConfig.volcRegion or "cn-north-1")
+        if e.providerField4 then
+            e.providerField4:Show()
+            e.providerField4.label:SetText(BISTL("Code Page:"))
+            e.providerField4.edit:SetText(BISTempConfig.volcCodePage or "utf-8")
+        end
+    else
         e.providerField1.label:SetText(BISTL("Key:"))
         e.providerField1.edit:SetText(BISTempConfig.openaiApiKey or "test")
-    end
-    if e.providerField2 then
         e.providerField2.label:SetText(BISTL("Endpoint:"))
         e.providerField2.edit:SetText(BISTempConfig.openaiEndpoint or "http://127.0.0.1:11434/v1/chat/completions")
-    end
-    if e.providerField3 then
         e.providerField3.label:SetText(BISTL("Model:"))
         e.providerField3.edit:SetText(BISTempConfig.openaiModel or "translategemma")
+        if e.providerField4 then e.providerField4:Hide() end
     end
 end
 
@@ -729,12 +806,26 @@ local function ApplyProviderFields()
     local e = configFrame.elements
     local cfg = BISTempConfig
 
-    local key = e.providerField1.edit:GetText()
-    if key and key ~= "" then cfg.openaiApiKey = key end
-    local ep = BIS_API.trim(e.providerField2.edit:GetText())
-    if ep ~= "" then cfg.openaiEndpoint = ep end
-    local model = BIS_API.trim(e.providerField3.edit:GetText())
-    if model ~= "" then cfg.openaiModel = model end
+    local provider = cfg.provider or (BIS_API and BIS_API.GetProvider()) or "openai"
+    cfg.provider = provider
+
+    if provider == "volc" then
+        local ak = BIS_API.trim(e.providerField1.edit:GetText())
+        local sk = BIS_API.trim(e.providerField2.edit:GetText())
+        local region = BIS_API.trim(e.providerField3.edit:GetText())
+        local codepage = e.providerField4 and BIS_API.trim(e.providerField4.edit:GetText()) or "utf-8"
+        if ak ~= "" then cfg.volcAccessKey = ak end
+        if sk ~= "" then cfg.volcSecretKey = sk end
+        if region ~= "" then cfg.volcRegion = region end
+        if codepage ~= "" then cfg.volcCodePage = codepage end
+    else
+        local key = e.providerField1.edit:GetText()
+        if key and key ~= "" then cfg.openaiApiKey = key end
+        local ep = BIS_API.trim(e.providerField2.edit:GetText())
+        if ep ~= "" then cfg.openaiEndpoint = ep end
+        local model = BIS_API.trim(e.providerField3.edit:GetText())
+        if model ~= "" then cfg.openaiModel = model end
+    end
 
     SaveTempConfig()
     if BIS_ApplyProviderConfig then
@@ -762,17 +853,6 @@ resetBtn:SetHeight(24)
 resetBtn:SetText(BISTL("Reset All Settings"))
 RegisterLabel(resetBtn, "Reset All Settings")
 resetBtn:SetScript("OnClick", function()
-    -- Reset provider fields to defaults
-    if configFrame.elements.providerField1.edit then
-        configFrame.elements.providerField1.edit:SetText("test")
-    end
-    if configFrame.elements.providerField2.edit then
-        configFrame.elements.providerField2.edit:SetText("http://127.0.0.1:11434/v1/chat/completions")
-    end
-    if configFrame.elements.providerField3.edit then
-        configFrame.elements.providerField3.edit:SetText("translategemma")
-    end
-
     -- Reset temp config to defaults
     BISTempConfig = {
         enabled = true,
@@ -780,11 +860,18 @@ resetBtn:SetScript("OnClick", function()
         openaiEndpoint = "http://127.0.0.1:11434/v1/chat/completions",
         openaiApiKey = "test",
         openaiModel = "translategemma",
+        volcAccessKey = "",
+        volcSecretKey = "",
+        volcRegion = "cn-north-1",
+        volcCodePage = "utf-8",
         debugMode = false,
         outgoingEnabled = true,
         incomingToLang = "en",
         outgoingToLang = "zh",
         glossaryEnabled = true,
+        nameTooltips = true,
+        pauseWhenAFK = true,
+        splitBilingualByChannel = true,
         filters = {
             MONSTER_NPC_EMOTE = false,
             PLAYER_EMOTE = true,
@@ -871,6 +958,21 @@ local function RefreshUI()
     -- Bilingual split toggle
     if e.bilingualSplit then
         e.bilingualSplit:SetChecked(cfg.bilingualSplitEnabled and true or false)
+    end
+
+    -- AFK pause toggle
+    if e.pauseAFK then
+        e.pauseAFK:SetChecked(cfg.pauseWhenAFK ~= false)
+    end
+
+    -- Split bilingual pair by channel toggle
+    if e.splitByChannel then
+        e.splitByChannel:SetChecked(cfg.splitBilingualByChannel ~= false)
+    end
+
+    -- Player name tooltip toggle
+    if e.nameTooltips then
+        e.nameTooltips:SetChecked(cfg.nameTooltips ~= false)
     end
 
     -- Language selectors (bilingual: EnglishName/NativeName)

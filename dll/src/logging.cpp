@@ -1,4 +1,11 @@
-// logging.cpp - Logging system for BIStranslator
+// logging.cpp - Logging system for BIStranslate
+//
+// Two files are written next to the DLL:
+//   BIStranslate_dll_debug.log   - DLL-side events (always on, best effort)
+//   BIStranslate_lua_debug.log   - Lua-side /bis debug output (via "log" subcommand)
+//
+// Logging is deliberately non-fatal: if the client sits in a path we cannot
+// write to, translation must still work.
 
 #include <windows.h>
 #include <string>
@@ -30,10 +37,9 @@ bool InitializeLogging() {
         // Get the DLL directory
         string dllPath = GetDllPath();
 
-        // Fallback: if GetDllPath fails (rare), use current working directory
+        // Fallback: if GetDllPath fails (rare), use the process directory,
+        // then the temp directory. Never give up on logging silently.
         if (dllPath.empty()) {
-            string fallback = GetCurrentTimestamp();
-            // Try to get current directory via GetModuleFileNameW of the main app
             wchar_t exePath[MAX_PATH];
             if (GetModuleFileNameW(NULL, exePath, MAX_PATH) > 0) {
                 size_t lastSlash = wstring(exePath).find_last_of(L"\\/");
@@ -41,22 +47,21 @@ bool InitializeLogging() {
                     wchar_t dir[MAX_PATH];
                     wmemcpy(dir, exePath, lastSlash);
                     dir[lastSlash] = L'\0';
-                    int size = WideCharToMultiByte(CP_UTF8, 0, dir, lastSlash, nullptr, 0, nullptr, nullptr);
+                    int size = WideCharToMultiByte(CP_UTF8, 0, dir, static_cast<int>(lastSlash), nullptr, 0, nullptr, nullptr);
                     if (size > 0) {
                         string dirUtf8(size, '\0');
-                        WideCharToMultiByte(CP_UTF8, 0, dir, lastSlash, &dirUtf8[0], size, nullptr, nullptr);
-                        g_logFilePath = dirUtf8 + "/BIS_dll_debug.log";
+                        WideCharToMultiByte(CP_UTF8, 0, dir, static_cast<int>(lastSlash), &dirUtf8[0], size, nullptr, nullptr);
+                        g_logFilePath = dirUtf8 + "/BIStranslate_dll_debug.log";
                         g_loggingInitialized = true;
                         return true;
                     }
                 }
             }
-            // Ultimate fallback: try to write to temp dir
             char tempPath[MAX_PATH];
             if (GetTempPathA(MAX_PATH, tempPath)) {
-                g_logFilePath = string(tempPath) + "BIS_dll_debug.log";
+                g_logFilePath = string(tempPath) + "BIStranslate_dll_debug.log";
             } else {
-                g_logFilePath = "./BIS_dll_debug.log";
+                g_logFilePath = "./BIStranslate_dll_debug.log";
             }
             g_loggingInitialized = true;
             return true;
@@ -67,7 +72,7 @@ bool InitializeLogging() {
         string dllDir = dllPath.substr(0, lastSlash);
 
         // Create log file path
-        g_logFilePath = dllDir + "/BIS_dll_debug.log";
+        g_logFilePath = dllDir + "/BIStranslate_dll_debug.log";
 
         // Test if we can write to the log file
         ofstream testFile(g_logFilePath, ios::app);
@@ -77,7 +82,7 @@ bool InitializeLogging() {
 
         // Write initialization message
         testFile << "\n" << string(60, '=') << "\n";
-        testFile << "BIStranslator v1.12.1-Build1 initialized at " << GetCurrentTimestamp() << "\n";
+        testFile << "BIStranslate v1.12.1-Build1 initialized at " << GetCurrentTimestamp() << "\n";
         testFile << string(60, '=') << "\n";
         testFile.close();
 
@@ -87,6 +92,11 @@ bool InitializeLogging() {
     } catch (...) {
         return false;
     }
+}
+
+bool IsLoggingInitialized() {
+    lock_guard<recursive_mutex> lock(g_logMutex);
+    return g_loggingInitialized;
 }
 
 void CleanupLogging() {
@@ -100,7 +110,7 @@ void CleanupLogging() {
         // Write cleanup message
         ofstream logFile(g_logFilePath, ios::app);
         if (logFile.is_open()) {
-            logFile << "[" << GetCurrentTimestamp() << "] [INFO] BIS cleanup complete\n";
+            logFile << "[" << GetCurrentTimestamp() << "] [INFO] BIStranslate cleanup complete\n";
             logFile << string(60, '=') << "\n\n";
             logFile.close();
         }
@@ -109,11 +119,6 @@ void CleanupLogging() {
     }
 
     g_loggingInitialized = false;
-}
-
-bool IsLoggingInitialized() {
-    lock_guard<recursive_mutex> lock(g_logMutex);
-    return g_loggingInitialized;
 }
 
 void LogToFile(LogLevel level, const string& message) {
@@ -147,35 +152,33 @@ void LogToFile(LogLevel level, const string& message) {
     }
 }
 
-// Separate log file for Lua-side debug messages (BIS_translate_debug.log)
+// Separate log file for Lua-side debug messages (BIStranslate_lua_debug.log)
 static string g_luaLogFilePath = "";
 
 void InitializeLuaLogFilePath() {
     try {
         string dllPath = GetDllPath();
         if (dllPath.empty()) {
-            g_luaLogFilePath = "./BIS_translate_debug.log";
+            g_luaLogFilePath = "./BIStranslate_lua_debug.log";
         } else {
             size_t lastSlash = dllPath.find_last_of("\\/");
             string dllDir = dllPath.substr(0, lastSlash);
-            g_luaLogFilePath = dllDir + "/BIS_translate_debug.log";
+            g_luaLogFilePath = dllDir + "/BIStranslate_lua_debug.log";
         }
     } catch (...) {
-        g_luaLogFilePath = "./BIS_translate_debug.log";
+        g_luaLogFilePath = "./BIStranslate_lua_debug.log";
     }
 }
 
 void LogLuaMessage(const string& message) {
     if (!g_loggingInitialized) {
-        LogToFile(LogLevel::Debug, "LogLuaMessage skipped: main logging not initialized");
+        // Nothing useful to do; keep the DLL silent rather than failing.
         return;
     }
 
     if (g_luaLogFilePath.empty()) {
         InitializeLuaLogFilePath();
     }
-
-    LogToFile(LogLevel::Debug, "LogLuaMessage: path=" + g_luaLogFilePath + " msg=" + message);
 
     lock_guard<recursive_mutex> lock(g_logMutex);
 
@@ -186,15 +189,11 @@ void LogLuaMessage(const string& message) {
             return;
         }
 
-        logFile << "[" << GetCurrentTimestamp() << "] [LUA-DEBUG] " << message << "\n";
+        logFile << "[" << GetCurrentTimestamp() << "] [LUA] " << message << "\n";
         logFile.close();
 
-        LogToFile(LogLevel::Debug, "LogLuaMessage: successfully wrote to " + g_luaLogFilePath);
-
-    } catch (const exception& e) {
-        LogToFile(LogLevel::Error, string("LogLuaMessage exception: ") + e.what());
     } catch (...) {
-        LogToFile(LogLevel::Error, "LogLuaMessage: unknown exception");
+        // Ignore logging errors
     }
 }
 

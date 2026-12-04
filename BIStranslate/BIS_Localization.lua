@@ -22,7 +22,7 @@ L_enUS["Spanish"] = "Spanish"
 L_enUS["Portuguese"] = "Portuguese"
 L_enUS["Detected Addon Users:"] = "Detected Addon Users:"
 L_enUS["Translate Unknown Item Names"] = "Translate Unknown Item Names"
-L_enUS["Enable Glossary (Chinese/English)"] = "Enable Glossary (Chinese/English)"
+L_enUS["Enable Glossary (Zh/En)"] = "Enable Glossary (Zh/En)"
 L_enUS["Always Show Original Message"] = "Always Show Original Message"
 L_enUS["Split Long Messages"] = "Split Long Messages"
 L_enUS["Enable Bilingual Output"] = "Enable Bilingual Output"
@@ -43,6 +43,19 @@ L_enUS["Show Hidden Add-on Messages"] = "Show Hidden Add-on Messages"
 L_enUS["Translate Quest Names"] = "Translate Quest Names"
 L_enUS["Translate Enchantment Names"] = "Translate Enchantment Names"
 L_enUS["Translate Messages During Login"] = "Translate Messages During Login"
+L_enUS["Provider:"] = "Provider:"
+L_enUS["OpenAI-Compatible"] = "OpenAI-Compatible"
+L_enUS["Volcengine MT"] = "Volcengine MT"
+L_enUS["AccessKey:"] = "AccessKey:"
+L_enUS["SecretKey:"] = "SecretKey:"
+L_enUS["Region:"] = "Region:"
+L_enUS["Code Page:"] = "Code Page:"
+L_enUS["Volcengine Machine Translation"] = "Volcengine Machine Translation"
+L_enUS["Pause Translation While AFK"] = "Pause Translation While AFK"
+L_enUS["Split Bilingual Messages"] = "Split Bilingual Messages"
+L_enUS["Player Name Tooltips"] = "Player Name Tooltips"
+L_enUS["Translating..."] = "Translating..."
+L_enUS["Test message, please ignore."] = "Test message, please ignore."
 
 -- Map incoming language code to locale table prefix used by LocExtension.
 local LANG_TO_LOCALE = {
@@ -100,6 +113,13 @@ local HELP_TEXTS = {
         "Clear the translation cache",
         "List recent translations",
         "Open config panel",
+        "Show or switch provider (openai|volc)",
+        "Set Volcengine AK / SK / region / code page",
+        "Dictionary: count, add <src> = <dst>, delete, clear",
+        "Fix recent line <n> with your own text",
+        "Send a test translation request",
+        "Show item name table statistics",
+        "Split long bilingual messages by channel: on|off",
     },
     zhCN = {
         "启用翻译",
@@ -111,6 +131,13 @@ local HELP_TEXTS = {
         "清除翻译缓存",
         "列出最近的翻译",
         "打开配置面板",
+        "查看或切换服务商（openai|volc）",
+        "设置火山引擎 AK / SK / 区域 / 代码页",
+        "词典：计数、添加 <原文> = <译文>、删除、清空",
+        "用你自己的译文修正最近第 n 条",
+        "发送一条测试翻译请求",
+        "显示物品名表统计",
+        "按频道拆分长双语消息：on|off",
     },
     koKR = {
         "번역 활성화",
@@ -208,5 +235,15 @@ local HELP_LOCALE_MAP = {
 function BIS_GetHelpText()
     local langCode = BISDB and BISDB.incomingToLang or "en"
     local localeName = HELP_LOCALE_MAP[langCode] or "enUS"
-    return HELP_TEXTS[localeName] or HELP_TEXTS.enUS
+    local list = HELP_TEXTS[localeName] or HELP_TEXTS.enUS
+    -- Locales that only carry the original 9 strings fall back to English for
+    -- the newer entries instead of printing nil.
+    if table.getn(list) < table.getn(HELP_TEXTS.enUS) then
+        local padded = {}
+        for i = 1, table.getn(HELP_TEXTS.enUS) do
+            padded[i] = list[i] or HELP_TEXTS.enUS[i]
+        end
+        return padded
+    end
+    return list
 end

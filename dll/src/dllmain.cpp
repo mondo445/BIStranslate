@@ -1,4 +1,4 @@
-// dllmain.cpp - Main DLL entry point for BIStranslator
+// dllmain.cpp - Main DLL entry point for BIStranslate
 // Local translation provider bridge for WoW 1.12
 
 #include <windows.h>
@@ -24,36 +24,37 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         // Store module handle
         g_hModule = hModule;
 
-        // Initialize logging first (non-fatal — DLL continues even if logging fails)
+        // Initialize logging first. This is best effort on purpose: a client
+        // installed under a path we cannot write to must still get translation.
         if (!InitializeLogging()) {
-            LOG_ERROR("Failed to initialize logging system — continuing without log file");
+            LOG_ERROR("Failed to initialize logging system - continuing without log file");
         }
 
         if (IsLoggingInitialized()) {
             LOG_INFO("BIS: DLL_PROCESS_ATTACH");
-            LOG_INFO("Initializing BIS translator library v1.12.1-Build1...");
+            LOG_INFO("Initializing BIStranslate library v1.12.1-Build1...");
         }
 
         // Initialize translation client
         g_translator = std::make_unique<TranslationClient>();
         if (!g_translator) {
             LOG_ERROR("Failed to create translation client");
-            MessageBoxW(NULL, L"Failed to initialize translation system.", L"BIStranslator", MB_OK | MB_ICONERROR);
+            MessageBoxW(NULL, L"Failed to initialize translation system.", L"BIStranslate", MB_OK | MB_ICONERROR);
             return FALSE;
         }
 
         if (g_translator->LoadConfigFromIni()) {
-            LOG_INFO("Loaded provider configuration from BIS.ini");
+            LOG_INFO("Loaded provider configuration from BIStranslate.ini");
         }
 
         // Initialize Lua interface
         if (!InitializeLuaInterface()) {
             LOG_ERROR("Failed to initialize Lua interface");
-            MessageBoxW(NULL, L"Failed to initialize Lua interface.", L"BIStranslator", MB_OK | MB_ICONERROR);
+            MessageBoxW(NULL, L"Failed to initialize Lua interface.", L"BIStranslate", MB_OK | MB_ICONERROR);
             return FALSE;
         }
 
-        LOG_INFO("BIS initialization complete");
+        LOG_INFO("BIStranslate initialization complete");
         break;
     }
     case DLL_PROCESS_DETACH:

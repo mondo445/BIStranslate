@@ -15,6 +15,8 @@ bool InitializeLogging();
 bool IsLoggingInitialized();
 void CleanupLogging();
 void LogToFile(LogLevel level, const std::string& message);
+
+// Lua-side debug log (separate file, written by the "log" subcommand)
 void InitializeLuaLogFilePath();
 void LogLuaMessage(const std::string& message);
 void ClearLuaLogFile();
