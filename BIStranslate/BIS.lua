@@ -1200,7 +1200,71 @@ local function IsInColorCode(text, pos)
     return false
 end
 
--- Match and replace a single glossary term in result text, skipping color code regions.
+-- Check if position pos falls inside a WoW hyperlink region (|H...|h).
+-- Hyperlinks may optionally start with a color code |cRRGGBB before |H.
+-- Returns true if pos is within any hyperlink bracket region.
+local function IsInHyperlink(text, pos)
+    local scan = 1
+    while scan <= string.len(text) do
+        local hStart = string.find(text, "|H", scan)
+        if not hStart then break end
+
+        -- Check for optional color code before |H
+        local cStart = hStart
+        local hasColor = false
+        if hStart > 1 and string.sub(text, hStart - 10, hStart - 2) == "|c" then
+            local hexPart = string.sub(text, hStart - 8, hStart - 1)
+            if string.len(hexPart) == 8 then
+                local valid = true
+                for i = 1, 8 do
+                    local ch = string.sub(hexPart, i, i)
+                    if not string.find(ch, "[0-9a-fA-F]") then
+                        valid = false
+                        break
+                    end
+                end
+                if valid then
+                    hasColor = true
+                    cStart = hStart - 10
+                end
+            end
+        end
+
+        -- Verify this |H is followed by [ (valid hyperlink structure)
+        local bracketPos = string.find(text, "|h%[", hStart)
+        if not bracketPos then
+            scan = hStart + 1
+            break
+        end
+
+        -- Find closing ]|h
+        local closeBracket = string.find(text, "%]|h", bracketPos)
+        if not closeBracket then
+            scan = hStart + 1
+            break
+        end
+
+        local linkEnd = closeBracket + 2
+        -- Check for |r after link
+        if string.sub(text, linkEnd + 1, linkEnd + 2) == "|r" then
+            linkEnd = linkEnd + 2
+        end
+
+        local actualStart = cStart
+        if hasColor then
+            actualStart = cStart
+        end
+
+        if pos >= actualStart and pos <= linkEnd then
+            return true
+        end
+
+        scan = linkEnd + 1
+    end
+    return false
+end
+
+-- Match and replace a single glossary term in result text, skipping color code and hyperlink regions.
 -- For Latin terms: resultLower is the lowercased version of result.
 -- Returns updated result, resultLower, next search position, and whether a match was made.
 local function MatchAndReplaceTerm(result, resultLower, term, termLower, replacement, pos, isLatin)
@@ -1209,8 +1273,8 @@ local function MatchAndReplaceTerm(result, resultLower, term, termLower, replace
         local matchPos = string.find(resultLower, termLower, pos, true)
         if not matchPos then break end
 
-        -- Skip if match falls inside a color code region
-        if IsInColorCode(result, matchPos) then
+        -- Skip if match falls inside a color code or hyperlink region
+        if IsInColorCode(result, matchPos) or IsInHyperlink(result, matchPos) then
             pos = matchPos + 1
             resultLower = string.lower(result)
             -- Loop naturally continues to next iteration
