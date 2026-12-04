@@ -1171,11 +1171,11 @@ end
 -- Returns true if pos is within a valid color code region, false otherwise.
 local function IsInColorCode(text, pos)
     local scan = 1
-    while scan <= #text do
+    while scan <= string.len(text) do
         local cStart = string.find(text, "|c", scan)
         if not cStart then break end
         local hexPart = string.sub(text, cStart + 2, cStart + 9)
-        if #hexPart == 8 then
+        if string.len(hexPart) == 8 then
             local valid = true
             for i = 1, 8 do
                 local ch = string.sub(hexPart, i, i)
