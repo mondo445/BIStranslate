@@ -1204,7 +1204,7 @@ end
 -- For Latin terms: resultLower is the lowercased version of result.
 -- Returns updated result, resultLower, next search position, and whether a match was made.
 local function MatchAndReplaceTerm(result, resultLower, term, termLower, replacement, pos, isLatin)
-    ::match_and_replace::
+    if not resultLower then resultLower = result end
     while pos <= string.len(resultLower) do
         local matchPos = string.find(resultLower, termLower, pos, true)
         if not matchPos then break end
@@ -1213,36 +1213,35 @@ local function MatchAndReplaceTerm(result, resultLower, term, termLower, replace
         if IsInColorCode(result, matchPos) then
             pos = matchPos + 1
             resultLower = string.lower(result)
-            -- Restart search from updated position
-            goto match_and_replace
-        end
-
-        if isLatin then
-            -- Check word boundaries in the lowercased version
-            local beforeOk = (matchPos == 1) or not string.find(string.sub(resultLower, matchPos - 1, matchPos - 1), "[%a]")
-            local afterEnd = matchPos + string.len(termLower) - 1
-            local afterOk = (afterEnd == string.len(resultLower)) or not string.find(string.sub(resultLower, afterEnd + 1, afterEnd + 1), "[%a]")
-
-            if beforeOk and afterOk then
-                DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
-                result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
-                resultLower = string.sub(resultLower, 1, matchPos - 1) .. replacement .. string.sub(resultLower, afterEnd + 1)
-                pos = matchPos + string.len(replacement)
-            else
-                pos = matchPos + 1
-            end
+            -- Loop naturally continues to next iteration
         else
-            -- Pure CJK terms: word boundary via non-CJK characters
-            local beforeOk = (matchPos == 1) or string.find(string.sub(result, matchPos - 1, matchPos - 1), "[^%u4E00-%u9FFF%s%p]")
-            local afterEnd = matchPos + string.len(term) - 1
-            local afterOk = (afterEnd == string.len(result)) or string.find(string.sub(result, afterEnd + 1, afterEnd + 1), "[^%u4E00-%u9FFF%s%p]")
+            if isLatin then
+                -- Check word boundaries in the lowercased version
+                local beforeOk = (matchPos == 1) or not string.find(string.sub(resultLower, matchPos - 1, matchPos - 1), "[%a]")
+                local afterEnd = matchPos + string.len(termLower) - 1
+                local afterOk = (afterEnd == string.len(resultLower)) or not string.find(string.sub(resultLower, afterEnd + 1, afterEnd + 1), "[%a]")
 
-            if beforeOk and afterOk then
-                DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
-                result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
-                pos = matchPos + string.len(replacement)
+                if beforeOk and afterOk then
+                    DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
+                    result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
+                    resultLower = string.sub(resultLower, 1, matchPos - 1) .. replacement .. string.sub(resultLower, afterEnd + 1)
+                    pos = matchPos + string.len(replacement)
+                else
+                    pos = matchPos + 1
+                end
             else
-                pos = matchPos + 1
+                -- Pure CJK terms: word boundary via non-CJK characters
+                local beforeOk = (matchPos == 1) or string.find(string.sub(result, matchPos - 1, matchPos - 1), "[^%u4E00-%u9FFF%s%p]")
+                local afterEnd = matchPos + string.len(term) - 1
+                local afterOk = (afterEnd == string.len(result)) or string.find(string.sub(result, afterEnd + 1, afterEnd + 1), "[^%u4E00-%u9FFF%s%p]")
+
+                if beforeOk and afterOk then
+                    DebugLog("Glossary match: '" .. term .. "' → '" .. replacement .. "'")
+                    result = string.sub(result, 1, matchPos - 1) .. replacement .. string.sub(result, afterEnd + 1)
+                    pos = matchPos + string.len(replacement)
+                else
+                    pos = matchPos + 1
+                end
             end
         end
     end
