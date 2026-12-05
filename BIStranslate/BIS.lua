@@ -111,6 +111,9 @@ local function TruncateUtf8(text, maxBytes)
     return string.sub(text, 1, cut) .. "..."
 end
 
+-- Forward declaration so SplitUtf8At can reference it
+local FindAllHyperlinks
+
 -- Cut into head/tail at a UTF-8 boundary without adding an ellipsis.
 -- Returns head="" when maxBytes is too small to hold one character.
 local function SplitUtf8At(text, maxBytes)
@@ -128,6 +131,34 @@ local function SplitUtf8At(text, maxBytes)
         end
     end
     if cut < 1 then cut = 1 end
+
+    -- Avoid splitting hyperlinks in the middle
+    local hyperlinks = FindAllHyperlinks(text)
+    for _, link in ipairs(hyperlinks) do
+        if cut > link.startPos and cut <= link.endPos then
+            local newCut = link.startPos - 1
+            if newCut >= 1 then
+                cut = newCut
+            end
+        end
+    end
+
+    -- Avoid splitting color codes in the middle (standalone |c sequences)
+    local pos = 1
+    while pos <= string.len(text) do
+        local cStart = string.find(text, "|c", pos)
+        if not cStart then break end
+        if cStart >= cut then break end  -- Color code starts at or after cut, no issue
+        local codeEnd = cStart + 8
+        if cut <= codeEnd then
+            local newCut = cStart - 1
+            if newCut >= 1 then
+                cut = newCut
+            end
+        end
+        pos = cStart + 1
+    end
+
     return string.sub(text, 1, cut), string.sub(text, cut + 1)
 end
 
@@ -147,15 +178,6 @@ local function SplitUtf8Chunks(text, maxBytes)
         table.insert(chunks, rest)
     end
     return chunks
-end
-
--- Close dangling |c color codes before |H hyperlinks so WoW chat parser
--- does not see |c...|H... as an invalid escape sequence during message split.
-local function CloseColorBeforeHyperlinks(text)
-    local result = text or ""
-    -- Find |c[8hex]|H pattern and insert |r between them
-    local replaced, count = string.gsub(result, "|c(%x%x%x%x%x%x%x%x)|H", "|c%1|r|H")
-    return replaced
 end
 
 -- Throttled send queue: two halves must never leave in the same frame.
@@ -624,7 +646,7 @@ end
 -- Key: Extract FULL hyperlinks including color codes as single units
 
 -- Find all hyperlinks in text, returning their positions and content
-local function FindAllHyperlinks(text)
+FindAllHyperlinks = function(text)
     local hyperlinks = {}
     local pos = 1
 
@@ -2123,11 +2145,6 @@ local function SendBilingual(queued, original, translated)
         end
         return { TruncateUtf8(text, tagRoom) or "" }
     end
-
-    -- Close dangling |c color codes before |H hyperlinks so WoW chat parser
-    -- does not see |c...|H... as an invalid escape sequence during message split.
-    translated = CloseColorBeforeHyperlinks(translated)
-    original = CloseColorBeforeHyperlinks(original)
 
     if useBilingual then
         local combined = original .. " // " .. translated .. wtTag
