@@ -1931,11 +1931,15 @@ local function HookChatFrames()
                                         end
                                     else
                                         table.insert(result, seg.content)
-                                        -- Preserve spacing: add trailing space after hyperlinks when followed by text
+                                        -- Preserve spacing: add trailing space after hyperlinks when followed by text,
+                                        -- unless the next segment begins with ':' (e.g. emote ":yes" after a player name)
                                         if i < segCount then
                                             local nextSeg = segList[i + 1]
                                             if nextSeg and nextSeg.type == 'text' then
-                                                table.insert(result, " ")
+                                                local nextContent = nextSeg.content or ""
+                                                if not string.find(nextContent, "^:", 1) then
+                                                    table.insert(result, " ")
+                                                end
                                             end
                                         end
                                     end
