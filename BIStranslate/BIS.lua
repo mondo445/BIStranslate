@@ -990,8 +990,9 @@ local function ReconstructMessage(segments, textTranslations, unresolvedTranslat
     local result = {}
     local transIdx = 1
     local unresolvedIdx = 1
+    local segCount = table.getn(segments)
 
-    for _, seg in ipairs(segments) do
+    for i, seg in ipairs(segments) do
         if seg.type == "text" then
             -- Drop segments that were originally whitespace-only
             if whitespaceOnly and whitespaceOnly[seg.index] then
@@ -1011,6 +1012,14 @@ local function ReconstructMessage(segments, textTranslations, unresolvedTranslat
                 unresolvedIdx = unresolvedIdx + 1
             else
                 local translatedName = unresolvedTranslations and unresolvedTranslations[unresolvedIdx] or seg.unresolvedDisplayText
+                unresolvedIdx = unresolvedIdx + 1
+                -- Add leading space before hyperlink if previous segment is text
+                if i > 1 then
+                    local prevSeg = segments[i - 1]
+                    if prevSeg and prevSeg.type == "text" then
+                        table.insert(result, " ")
+                    end
+                end
                 if translatedName and string.len(translatedName) > 0 then
                     local linkBase = "|H" .. seg.unresolvedLinkType .. ":" .. seg.unresolvedLinkData .. "|h[" .. translatedName .. "]|h"
                     if seg.unresolvedColorCode then
@@ -1025,14 +1034,34 @@ local function ReconstructMessage(segments, textTranslations, unresolvedTranslat
                     end
                     table.insert(result, linkBase)
                 end
-                unresolvedIdx = unresolvedIdx + 1
+                -- Always add trailing space after hyperlink when followed by text
+                if i < segCount then
+                    local nextSeg = segments[i + 1]
+                    if nextSeg and nextSeg.type == "text" then
+                        table.insert(result, " ")
+                    end
+                end
             end
         else
+            -- Add leading space before hyperlink if previous segment is text
+            if i > 1 then
+                local prevSeg = segments[i - 1]
+                if prevSeg and prevSeg.type == "text" then
+                    table.insert(result, " ")
+                end
+            end
             table.insert(result, seg.content) -- link preserved as-is (resolved or outgoing)
+            -- Always add trailing space after hyperlink when followed by text
+            if i < segCount then
+                local nextSeg = segments[i + 1]
+                if nextSeg and nextSeg.type == "text" then
+                    table.insert(result, " ")
+                end
+            end
         end
     end
 
-    return table.concat(result, "")
+    return table.concat(result)
 end
 
 -- Per-segment translation: translate each text segment individually.
@@ -1118,7 +1147,8 @@ local function TranslateSegments(segments, callback, frame, originalAddMessage, 
             local result = {}
             local transIdx = 1
             local unresolvedIdx = 1
-            for _, seg in ipairs(segments) do
+            local segCount = table.getn(segments)
+            for i, seg in ipairs(segments) do
                 if seg.type == "text" then
                     if whitespaceOnly and whitespaceOnly[seg.index] then
                         transIdx = transIdx + 1
@@ -1140,6 +1170,13 @@ local function TranslateSegments(segments, callback, frame, originalAddMessage, 
                     else
                         local translatedName = unresolvedTranslations and unresolvedTranslations[unresolvedIdx] or seg.unresolvedDisplayText
                         unresolvedIdx = unresolvedIdx + 1
+                        -- Add leading space before hyperlink if previous segment is text
+                        if i > 1 then
+                            local prevSeg = segments[i - 1]
+                            if prevSeg and prevSeg.type == "text" then
+                                table.insert(result, " ")
+                            end
+                        end
                         if translatedName and string.len(translatedName) > 0 then
                             local linkBase = "|H" .. seg.unresolvedLinkType .. ":" .. seg.unresolvedLinkData .. "|h[" .. translatedName .. "]|h"
                             if seg.unresolvedColorCode then
@@ -1153,13 +1190,34 @@ local function TranslateSegments(segments, callback, frame, originalAddMessage, 
                             end
                             table.insert(result, linkBase)
                         end
+                        -- Always add trailing space after hyperlink when followed by text
+                        if i < segCount then
+                            local nextSeg = segments[i + 1]
+                            if nextSeg and nextSeg.type == "text" then
+                                table.insert(result, " ")
+                            end
+                        end
                     end
                 else
+                    -- Add leading space before hyperlink if previous segment is text
+                    if i > 1 then
+                        local prevSeg = segments[i - 1]
+                        if prevSeg and prevSeg.type == "text" then
+                            table.insert(result, " ")
+                        end
+                    end
                     table.insert(result, seg.content)
+                    -- Always add trailing space after hyperlink when followed by text
+                    if i < segCount then
+                        local nextSeg = segments[i + 1]
+                        if nextSeg and nextSeg.type == "text" then
+                            table.insert(result, " ")
+                        end
+                    end
                 end
             end
 
-            local reconstructed = table.concat(result, " ")
+            local reconstructed = table.concat(result)
             callback(reconstructed, true)
         end
     end
@@ -1915,6 +1973,13 @@ local function HookChatFrames()
                                         else
                                             local translatedName = unresolvedTranslations and unresolvedTranslations[unresolvedIdx] or seg.unresolvedDisplayText
                                             unresolvedIdx = unresolvedIdx + 1
+                                            -- Add leading space before hyperlink if previous segment is text
+                                            if i > 1 then
+                                                local prevSeg = segList[i - 1]
+                                                if prevSeg and prevSeg.type == 'text' then
+                                                    table.insert(result, " ")
+                                                end
+                                            end
                                             if translatedName and string.len(translatedName) > 0 then
                                                 local linkBase = '|H' .. seg.unresolvedLinkType .. ':' .. seg.unresolvedLinkData .. '|h[' .. translatedName .. ']|h'
                                                 if seg.unresolvedColorCode then
@@ -1928,18 +1993,28 @@ local function HookChatFrames()
                                                 end
                                                 table.insert(result, linkBase)
                                             end
+                                            -- Always add trailing space after hyperlink when followed by text
+                                            if i < segCount then
+                                                local nextSeg = segList[i + 1]
+                                                if nextSeg and nextSeg.type == 'text' then
+                                                    table.insert(result, " ")
+                                                end
+                                            end
                                         end
                                     else
+                                        -- Add leading space before hyperlink if previous segment is text
+                                        if i > 1 then
+                                            local prevSeg = segList[i - 1]
+                                            if prevSeg and prevSeg.type == 'text' then
+                                                table.insert(result, " ")
+                                            end
+                                        end
                                         table.insert(result, seg.content)
-                                        -- Preserve spacing: add trailing space after hyperlinks when followed by text,
-                                        -- unless the next segment begins with ':' (e.g. emote ":yes" after a player name)
+                                        -- Always add trailing space after hyperlink when followed by text
                                         if i < segCount then
                                             local nextSeg = segList[i + 1]
                                             if nextSeg and nextSeg.type == 'text' then
-                                                local nextContent = nextSeg.content or ""
-                                                if not string.find(nextContent, "^:", 1) then
-                                                    table.insert(result, " ")
-                                                end
+                                                table.insert(result, " ")
                                             end
                                         end
                                     end
