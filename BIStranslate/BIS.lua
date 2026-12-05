@@ -1709,7 +1709,7 @@ local function HookChatFrames()
                 DebugLog("ORIGINAL MSG:", text)
                 DebugLog("(lang:", tostring(currentLangCode), ")")
                 -- Raw message with color codes escaped so they're visible
-                local rawMsg = string.gsub(text, "|c(%x%x%x%x%x%x%x%x)", "|c[%1]")
+                local rawMsg = string.gsub(text, "|c(%x%x%x%x%x%x%x%x)", "[%1]")
                 DebugLog("RAW MSG:", rawMsg)
 
                 -- Apply glossary before segmentation (only for Chinese↔English pairs)
