@@ -435,7 +435,6 @@ local defaults = {
     glossaryEnabled = true,         -- Pre-translate known gaming terms before LLM
     pauseWhenAFK = true,            -- Skip incoming translation while the player is AFK
     nameTooltips = true,            -- Add a translated line to unit/chat-link tooltips for CJK player names
-    splitBilingualByChannel = true, -- Long bilingual output: send EN and ZH as two messages on party/guild/raid/say/yell/channel
     -- Language settings: source is auto-detected by the LLM.
     incomingToLang = "zh",   -- what incoming messages are translated TO (also drives UI locale)
     outgoingToLang = "en",   -- what outgoing messages are translated TO
@@ -2110,8 +2109,8 @@ local function SendBilingual(queued, original, translated)
 
     -- Determine message format based on feature settings
     local useBilingual = BISDB.bilingualSplitEnabled and true or false
-    local useSplitLong = BISDB.splitLongEnabled and true or false
-    local splitOK = (BISDB.splitBilingualByChannel ~= false) and SPLIT_CHANNELS[chatType] and true or false
+    local useSplitLong = (BISDB.bilingualSplitEnabled or BISDB.splitLongEnabled) and true or false
+    local splitOK = (BISDB.bilingualSplitEnabled ~= false) and SPLIT_CHANNELS[chatType] and true or false
 
     DebugLog("SendBilingual called, bilingual=" .. tostring(useBilingual)
         .. " splitLong=" .. tostring(useSplitLong)
@@ -2627,8 +2626,6 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
                 table.insert(s, "  outgoingToLang=" .. tostring(BISDB and BISDB.outgoingToLang or "nil"))
                 table.insert(s, "  incomingToLang=" .. tostring(BISDB and BISDB.incomingToLang or "nil"))
                 table.insert(s, "  glossaryEnabled=" .. tostring(BISDB and BISDB.glossaryEnabled))
-                table.insert(s, "  splitLongEnabled=" .. tostring(BISDB and BISDB.splitLongEnabled))
-                table.insert(s, "  bilingualSplitEnabled=" .. tostring(BISDB and BISDB.bilingualSplitEnabled))
                 table.insert(s, "  DLL available=" .. tostring(BIS_API.IsAvailable()))
                 if BISDB and BISDB.channels then
                     for ch, v in pairs(BISDB.channels) do
@@ -2916,17 +2913,6 @@ SlashCmdList["BISTRANSLATE"] = function(msg)
         if BISItemNames then for k in pairs(BISItemNames) do if type(k) == "number" then stored = stored + 1 end end end
         DEFAULT_CHAT_FRAME:AddMessage("[BIS] Item names: stored " .. stored
             .. ", EN table " .. staticEN .. ", ZH->EN table " .. staticZH .. bt)
-
-    elseif cmd == "split" then
-        local bt = GetBitTag()
-        local value = string.lower(BIS_API.trim(arg or ""))
-        if value == "on" then
-            BISDB.splitBilingualByChannel = true
-        elseif value == "off" then
-            BISDB.splitBilingualByChannel = false
-        end
-        DEFAULT_CHAT_FRAME:AddMessage("[BIS] Split bilingual by channel: "
-            .. (BISDB.splitBilingualByChannel and "ON" or "OFF") .. bt)
 
     -- =====================================================================
     -- CONFIGURATION UI COMMANDS

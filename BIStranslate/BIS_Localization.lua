@@ -119,7 +119,6 @@ local HELP_TEXTS = {
         "Fix recent line <n> with your own text",
         "Send a test translation request",
         "Show item name table statistics",
-        "Split long bilingual messages by channel: on|off",
     },
     zhCN = {
         "启用翻译",
@@ -137,7 +136,6 @@ local HELP_TEXTS = {
         "用你自己的译文修正最近第 n 条",
         "发送一条测试翻译请求",
         "显示物品名表统计",
-        "按频道拆分长双语消息：on|off",
     },
     koKR = {
         "번역 활성화",

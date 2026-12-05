@@ -534,8 +534,6 @@ configFrame.elements.bilingualSplit = CreateCheckbox(p1, BISTL("Enable Bilingual
 
 configFrame.elements.pauseAFK = CreateCheckbox(p1, BISTL("Pause Translation While AFK"), 230, -304, "pauseWhenAFK", nil, 210, "Pause Translation While AFK")
 
-configFrame.elements.splitByChannel = CreateCheckbox(p1, BISTL("Split Bilingual Messages"), 0, -328, "splitBilingualByChannel", nil, 220, "Split Bilingual Messages")
-
 configFrame.elements.nameTooltips = CreateCheckbox(p1, BISTL("Player Name Tooltips"), 230, -328, "nameTooltips", nil, 210, "Player Name Tooltips")
 
 
@@ -683,8 +681,8 @@ configFrame.elements.translateQuestNames = CreateCheckbox(p3, BISTL("Translate Q
 configFrame.elements.translateEnchantNames = CreateCheckbox(p3, BISTL("Translate Enchantment Names"), 0, -260, "filters", "translateEnchantNames", 280, "Translate Enchantment Names")
 configFrame.elements.delayTranslationStart = CreateCheckbox(p3, BISTL("Translate Messages During Login"), 0, -286, "delayTranslationStart", nil, 320, "Translate Messages During Login")
 
--- Always show original message checkbox
-configFrame.elements.alwaysShowOriginal = CreateCheckbox(p3, BISTL("Always Show Original Message"), 0, -312, "alwaysShowOriginal", nil, 320, "Always Show Original Message")
+-- Always show original message checkbox (moved to p1, linked to bilingual output)
+configFrame.elements.alwaysShowOriginal = CreateCheckbox(p1, BISTL("Always Show Original Message"), 0, -328, "alwaysShowOriginal", nil, 320, "Always Show Original Message")
 
 
 
@@ -871,7 +869,6 @@ resetBtn:SetScript("OnClick", function()
         glossaryEnabled = true,
         nameTooltips = true,
         pauseWhenAFK = true,
-        splitBilingualByChannel = true,
         filters = {
             MONSTER_NPC_EMOTE = false,
             PLAYER_EMOTE = true,
@@ -950,9 +947,9 @@ local function RefreshUI()
         e.enableGlossary:SetChecked(cfg.glossaryEnabled and true or false)
     end
 
-    -- Split long messages toggle
+    -- Split long / bilingual toggle (linked — enabling bilingual also enables splitLong)
     if e.splitLong then
-        e.splitLong:SetChecked(cfg.splitLongEnabled and true or false)
+        e.splitLong:SetChecked((cfg.bilingualSplitEnabled or cfg.splitLongEnabled) and true or false)
     end
 
     -- Bilingual split toggle
@@ -963,11 +960,6 @@ local function RefreshUI()
     -- AFK pause toggle
     if e.pauseAFK then
         e.pauseAFK:SetChecked(cfg.pauseWhenAFK ~= false)
-    end
-
-    -- Split bilingual pair by channel toggle
-    if e.splitByChannel then
-        e.splitByChannel:SetChecked(cfg.splitBilingualByChannel ~= false)
     end
 
     -- Player name tooltip toggle
