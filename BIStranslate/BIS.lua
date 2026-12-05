@@ -2110,7 +2110,7 @@ local function SendBilingual(queued, original, translated)
     -- Determine message format based on feature settings
     local useBilingual = BISDB.bilingualSplitEnabled and true or false
     local useSplitLong = (BISDB.bilingualSplitEnabled or BISDB.splitLongEnabled) and true or false
-    local splitOK = (BISDB.bilingualSplitEnabled ~= false) and SPLIT_CHANNELS[chatType] and true or false
+    local splitOK = ((BISDB.bilingualSplitEnabled ~= false) or BISDB.splitLongEnabled) and SPLIT_CHANNELS[chatType] and true or false
 
     DebugLog("SendBilingual called, bilingual=" .. tostring(useBilingual)
         .. " splitLong=" .. tostring(useSplitLong)
