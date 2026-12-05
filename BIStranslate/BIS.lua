@@ -1865,7 +1865,10 @@ local function HookChatFrames()
                                 local result = {}
                                 local transIdx = 1
                                 local unresolvedIdx = 1
-                                for _, seg in ipairs(pending.segments) do
+                                local segList = pending.segments
+                                local segCount = table.getn(segList)
+                                for i = 1, segCount do
+                                    local seg = segList[i]
                                     if seg.type == 'text' then
                                         if whitespaceOnly and whitespaceOnly[seg.index] then
                                             transIdx = transIdx + 1
@@ -1897,6 +1900,13 @@ local function HookChatFrames()
                                         end
                                     else
                                         table.insert(result, seg.content)
+                                        -- Preserve spacing: add trailing space after hyperlinks when followed by text
+                                        if i < segCount then
+                                            local nextSeg = segList[i + 1]
+                                            if nextSeg and nextSeg.type == 'text' then
+                                                table.insert(result, " ")
+                                            end
+                                        end
                                     end
                                 end
 
@@ -1922,7 +1932,6 @@ local function HookChatFrames()
                     -- Map text segment indices to segments array indices
                     local textSegToSegIdx = {}
                     local segIdx = 0
-                    local glossarySegCount = 0
                     for si = 1, table.getn(segments) do
                         if segments[si].type == "text" then
                             segIdx = segIdx + 1
@@ -1931,9 +1940,6 @@ local function HookChatFrames()
                             glossarySegCount = glossarySegCount + 1
                         end
                     end
-
-                    -- Update onTranslation to account for glossary segments
-                    local glossaryThreshold = totalTextSegs + totalUnresolvedSegs + glossarySegCount
 
                     for i = 1, totalTextSegs do
                         (function(idx)
@@ -1986,9 +1992,9 @@ local function HookChatFrames()
                     end
 
                     -- Process glossary-type segments (increment doneCount for reconstruction)
+                    -- Glossary segments are inserted as seg.content in reconstruction's else branch
                     for si = 1, table.getn(segments) do
                         if segments[si].type == "glossary" then
-                            textTranslations[si] = segments[si].content
                             onTranslation(totalTextSegs + 1, nil, nil)
                         end
                     end
