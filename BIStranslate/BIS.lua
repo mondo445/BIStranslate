@@ -1931,13 +1931,6 @@ local function HookChatFrames()
                                         end
                                     else
                                         table.insert(result, seg.content)
-                                        -- Preserve spacing: add trailing space after hyperlinks when followed by text
-                                        if i < segCount then
-                                            local nextSeg = segList[i + 1]
-                                            if nextSeg and nextSeg.type == 'text' then
-                                                table.insert(result, " ")
-                                            end
-                                        end
                                     end
                                 end
 
