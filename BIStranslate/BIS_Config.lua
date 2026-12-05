@@ -682,7 +682,7 @@ configFrame.elements.translateEnchantNames = CreateCheckbox(p3, BISTL("Translate
 configFrame.elements.delayTranslationStart = CreateCheckbox(p3, BISTL("Translate Messages During Login"), 0, -286, "delayTranslationStart", nil, 320, "Translate Messages During Login")
 
 -- Always show original message checkbox (moved to p1, linked to bilingual output)
-configFrame.elements.alwaysShowOriginal = CreateCheckbox(p1, BISTL("Always Show Original Message"), 0, -328, "alwaysShowOriginal", nil, 320, "Always Show Original Message")
+configFrame.elements.alwaysShowOriginal = CreateCheckbox(p1, BISTL("Show Original Message"), 0, -328, "alwaysShowOriginal", nil, 320, "Show Original Message")
 
 
 
