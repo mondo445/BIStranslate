@@ -1707,6 +1707,7 @@ local function HookChatFrames()
                     " dm=", IsDamageMetersMessage(text))
                 DebugLog("[FILTER-TRACE] NO FILTER MATCHED -> sending to API:", string.sub(text, 1, 60))
                 DebugLog("ORIGINAL MSG:", text)
+                DebugLog("(lang:", tostring(currentLangCode), ")")
                 -- Raw message with color codes escaped so they're visible
                 local rawMsg = string.gsub(text, "|c(%x%x%x%x%x%x%x%x)", "|c[%1]")
                 DebugLog("RAW MSG:", rawMsg)
@@ -2958,6 +2959,8 @@ local function InstallChatFrameOnEventHook()
         currentEventName = event
         -- Store sender name from event args (arg2 = sender for CHAT_MSG_*)
         currentSender = arg2
+        -- Store language code from event args (arg3 = language for CHAT_MSG_*)
+        currentLangCode = arg3
         originalChatFrameOnEvent(event)
         currentIncomingChannel = nil
         currentIsSystemMessage = false
@@ -2971,6 +2974,7 @@ local function InstallChatFrameOnEventHook()
         currentIsDamageMeters = false
         currentEventName = nil
         currentSender = nil
+        currentLangCode = nil
     end
 end
 
