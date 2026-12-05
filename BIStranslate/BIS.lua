@@ -149,6 +149,15 @@ local function SplitUtf8Chunks(text, maxBytes)
     return chunks
 end
 
+-- Close dangling |c color codes before |H hyperlinks so WoW chat parser
+-- does not see |c...|H... as an invalid escape sequence during message split.
+local function CloseColorBeforeHyperlinks(text)
+    local result = text or ""
+    -- Find |c[8hex]|H pattern and insert |r between them
+    local replaced, count = string.gsub(result, "|c(%x%x%x%x%x%x%x%x)|H", "|c%1|r|H")
+    return replaced
+end
+
 -- Throttled send queue: two halves must never leave in the same frame.
 local sendQueue = {}
 local sendCounter = 0
@@ -1709,7 +1718,7 @@ local function HookChatFrames()
                 DebugLog("ORIGINAL MSG:", text)
                 DebugLog("(lang:", tostring(currentLangCode), ")")
                 -- Raw message with color codes escaped so they're visible
-                local rawMsg = string.gsub(text, "|c(%x%x%x%x%x%x%x%x)", "[%1]")
+                local rawMsg = string.gsub(text, "|c(%x%x%x%x%x%x%x%x)", "|c[%1]")
                 DebugLog("RAW MSG:", rawMsg)
 
                 -- Apply glossary before segmentation (only for Chinese↔English pairs)
@@ -2114,6 +2123,11 @@ local function SendBilingual(queued, original, translated)
         end
         return { TruncateUtf8(text, tagRoom) or "" }
     end
+
+    -- Close dangling |c color codes before |H hyperlinks so WoW chat parser
+    -- does not see |c...|H... as an invalid escape sequence during message split.
+    translated = CloseColorBeforeHyperlinks(translated)
+    original = CloseColorBeforeHyperlinks(original)
 
     if useBilingual then
         local combined = original .. " // " .. translated .. wtTag
